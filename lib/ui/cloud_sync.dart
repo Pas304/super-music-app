@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/services.dart' show TextInput;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
@@ -9,117 +9,162 @@ import '../core/cloud_sync.dart';
 import '../providers/music_provider.dart';
 import 'search_page.dart' show describeError;
 
-const _tokenPage =
-    'https://github.com/settings/tokens/new?scopes=gist&description=Super%20Music';
+Future<void> openSignIn(BuildContext context) => Navigator.push(
+  context,
+  MaterialPageRoute<void>(builder: (_) => const SignInPage()),
+);
 
-Future<void> openSyncSetup(BuildContext context) =>
-    showDialog<void>(context: context, builder: (_) => const _SyncSetup());
-
-/// Asks for a token until one works.
-class _SyncSetup extends StatefulWidget {
-  const _SyncSetup();
+/// Signs in to cloud sync, or makes an account for it.
+class SignInPage extends StatefulWidget {
+  const SignInPage({super.key});
 
   @override
-  State<_SyncSetup> createState() => _SyncSetupState();
+  State<SignInPage> createState() => _SignInPageState();
 }
 
-class _SyncSetupState extends State<_SyncSetup> {
-  final _token = TextEditingController();
+class _SignInPageState extends State<SignInPage> {
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _create = false;
+  bool _hidden = true;
   bool _busy = false;
   String? _error;
 
   @override
   void dispose() {
-    _token.dispose();
+    _email.dispose();
+    _password.dispose();
     super.dispose();
   }
 
-  Future<void> _connect() async {
-    final token = _token.text.trim();
-    if (token.isEmpty || _busy) return;
+  Future<void> _submit() async {
+    final email = _email.text.trim();
+    if (_busy) return;
+    if (email.isEmpty || _password.text.isEmpty) {
+      return setState(() => _error = 'Enter your email and password');
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
+    final cloud = AppScope.of(context).cloud;
+    final messenger = ScaffoldMessenger.of(context);
     String? error;
     try {
-      await AppScope.of(context).cloud.connect(token);
+      await cloud.signIn(email, _password.text, create: _create);
     } on ProviderException catch (e) {
       error = e.message;
     } catch (e) {
-      error = 'Could not connect: ${describeError(e)}';
+      error = 'Could not sign in: ${describeError(e)}';
     }
-    if (!mounted) return;
-    if (error == null) return Navigator.pop(context);
-    setState(() {
-      _busy = false;
-      _error = error;
-    });
+    if (error == null) {
+      TextInput.finishAutofillContext();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(switch (cloud.error) {
+            null => 'Signed in and synced',
+            final problem => 'Signed in, but not synced: $problem',
+          }),
+        ),
+      );
+      if (mounted) Navigator.pop(context);
+    } else if (mounted) {
+      setState(() {
+        _busy = false;
+        _error = error;
+      });
+    }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Cloud sync'),
-    content: SizedBox(
-      width: 440,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Your music is kept in a secret gist in your own GitHub account. '
-              'Open this page, choose Generate token, and paste the token '
-              'here. Do the same on each device.',
-            ),
-            const SizedBox(height: 8),
-            const SelectableText(_tokenPage),
-            TextButton.icon(
-              onPressed: () =>
-                  Clipboard.setData(const ClipboardData(text: _tokenPage)),
-              icon: const Icon(Icons.copy),
-              label: const Text('Copy link'),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _token,
-              enabled: !_busy,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: 'GitHub token (gist permission only)',
-                errorText: _error,
-                errorMaxLines: 3,
-                border: const OutlineInputBorder(),
+  Widget build(BuildContext context) {
+    final action = _create ? 'Create account' : 'Sign in';
+    return Scaffold(
+      appBar: AppBar(),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: AutofillGroup(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    _create ? 'Create your account' : 'Welcome back',
+                    style: Theme.of(context).textTheme.headlineMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Use the same account on each device to keep playlists, '
+                    'likes and history in sync.',
+                  ),
+                  const SizedBox(height: 24),
+                  TextField(
+                    controller: _email,
+                    enabled: !_busy,
+                    autocorrect: false,
+                    keyboardType: TextInputType.emailAddress,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.email],
+                    decoration: const InputDecoration(
+                      labelText: 'Email',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: _password,
+                    enabled: !_busy,
+                    obscureText: _hidden,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    autofillHints: [
+                      _create
+                          ? AutofillHints.newPassword
+                          : AutofillHints.password,
+                    ],
+                    decoration: InputDecoration(
+                      labelText: 'Password',
+                      errorText: _error,
+                      errorMaxLines: 3,
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        tooltip: _hidden ? 'Show password' : 'Hide password',
+                        onPressed: () => setState(() => _hidden = !_hidden),
+                        icon: Icon(
+                          _hidden ? Icons.visibility : Icons.visibility_off,
+                        ),
+                      ),
+                    ),
+                    onSubmitted: (_) => _submit(),
+                  ),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    onPressed: _busy ? null : _submit,
+                    child: Text(_busy ? 'One moment…' : action),
+                  ),
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() {
+                            _create = !_create;
+                            _error = null;
+                          }),
+                    child: Text(
+                      _create
+                          ? 'I have an account already'
+                          : 'I need an account',
+                    ),
+                  ),
+                ],
               ),
-              onSubmitted: (_) => _connect(),
             ),
-            const SizedBox(height: 12),
-            const Text(
-              'A secret gist is not listed anywhere, but whoever has its '
-              'address can read it.',
-            ),
-            if (_busy)
-              const Padding(
-                padding: EdgeInsets.only(top: 12),
-                child: LinearProgressIndicator(),
-              ),
-          ],
+          ),
         ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: _busy ? null : () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      FilledButton(
-        onPressed: _busy ? null : _connect,
-        child: const Text('Connect'),
-      ),
-    ],
-  );
+    );
+  }
 }
 
 /// Offers sync on Home until it is set up or turned down.
@@ -142,10 +187,12 @@ class SyncBanner extends StatelessWidget {
                   spacing: 8,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    const Text('Playlists, likes and history, through GitHub.'),
+                    const Text(
+                      'Playlists, likes and history, on every device.',
+                    ),
                     TextButton(
-                      onPressed: () => openSyncSetup(context),
-                      child: const Text('Set up'),
+                      onPressed: () => openSignIn(context),
+                      child: const Text('Sign in'),
                     ),
                     TextButton(
                       onPressed: app.declineSync,
@@ -202,14 +249,14 @@ class SyncCard extends StatelessWidget {
   }
 
   String _status(BuildContext context, CloudSync cloud) {
-    if (!cloud.connected) {
+    if (!cloud.connected && cloud.error == null) {
       return 'Keeps playlists, likes, history and "Don\'t recommend" the same '
           'on all your devices.';
     }
     if (cloud.busy) return 'Syncing…';
     if (cloud.error case final error?) return error;
     return switch (cloud.syncedAt) {
-      null => 'Connected',
+      null => 'Signed in',
       final at => 'Synced at ${TimeOfDay.fromDateTime(at).format(context)}',
     };
   }
@@ -249,13 +296,13 @@ class SyncCard extends StatelessWidget {
                         child: const Text('Sync now'),
                       ),
                       TextButton(
-                        onPressed: cloud.busy ? null : cloud.disconnect,
-                        child: const Text('Disconnect'),
+                        onPressed: cloud.busy ? null : cloud.signOut,
+                        child: const Text('Sign out'),
                       ),
                     ] else
                       FilledButton(
-                        onPressed: () => openSyncSetup(context),
-                        child: const Text('Connect GitHub'),
+                        onPressed: () => openSignIn(context),
+                        child: const Text('Sign in or create account'),
                       ),
                     OutlinedButton(
                       onPressed: () => _export(context),

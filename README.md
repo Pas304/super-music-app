@@ -1,6 +1,6 @@
 # Super Music App
 
-Open-source, offline-capable, ad-free music player for Windows and iPhone. No account needed, no server.
+Open-source, offline-capable, ad-free music player for Windows and iPhone. No account needed.
 
 ## Run
 
@@ -60,16 +60,31 @@ all of them again, or **Find them** to search for a match by hand.
 
 ## Cloud sync
 
-Settings, **Connect GitHub**: paste a GitHub token that has only the `gist` permission, once on each device.
-Playlists, liked songs, the last 200 plays, "Don't recommend" and where each song streams from are kept in
-`super-music-app-sync.json`, a secret gist in your account. The app syncs when it opens, a few seconds after a change
-and when you pull down a page. What you remove on one device goes from the others too.
+Settings, **Sign in or create account**: use the same email and password on each device. Playlists, liked songs, the
+last 200 plays, "Don't recommend" and where each song streams from are kept in your row of a Supabase table. The app
+syncs when it opens, a few seconds after a change and when you pull down a page. What you remove on one device goes
+from the others too.
 
-- A secret gist is not listed, but anyone who has its address can read it. GitHub keeps its older versions.
-- The token is stored unencrypted in the app's database on that device, never in the gist or a backup.
+- The session is stored unencrypted in the app's database on that device, never in the synced copy or a backup.
+- There is no password reset in the app.
 - Music files are not sent. A song that is a file on one device is a "not found yet" song on the others.
 
 **Export Backup** and **Import Backup** do the same with a file. An import only adds.
+
+To use a project of your own, put its address and publishable key in `lib/core/cloud_sync.dart`, turn off
+**Confirm email**, and run this in its SQL editor. The key is public, so these rules are what keeps libraries private:
+
+```sql
+create table public.user_libraries (
+  user_id uuid primary key references auth.users on delete cascade,
+  data jsonb not null,
+  updated_at timestamptz not null
+);
+alter table public.user_libraries enable row level security;
+create policy "own library" on public.user_libraries for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+grant select, insert, update on public.user_libraries to authenticated;
+```
 
 ## Home
 

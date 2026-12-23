@@ -8,13 +8,18 @@ import '../providers/music_provider.dart' show ProviderException, userAgent;
 import 'database.dart';
 import 'sync_data.dart';
 
-typedef _Gist = ({String id, String version, SyncData data});
+typedef _Row = ({String version, SyncData data});
 
-/// Keeps the user's devices alike through a secret gist in their own GitHub
-/// account. Notifies when [busy], [error] or [account] change.
+/// Keeps the user's devices alike through their row in a Supabase table.
+/// Notifies when [busy], [error] or [account] change.
 class CloudSync extends ChangeNotifier {
   CloudSync(this._db, {required this.onApplied, http.Client? client})
     : _client = client ?? http.Client();
+
+  static const _host = 'xecfolwutlqxfpbfbzft.supabase.co';
+
+  /// Made to be public: the table's row-level security guards the data.
+  static const _key = 'sb_publishable_UCDuzXARDu6-IxZLReQ1Fg_hTN9Z7_C';
 
   final MusicDatabase _db;
   final http.Client _client;
@@ -22,15 +27,19 @@ class CloudSync extends ChangeNotifier {
   /// Called after a sync changed what is saved here.
   final Future<void> Function() onApplied;
 
-  static const fileName = 'super-music-app-sync.json';
-
-  // shortcut: the token is stored unencrypted in the app's own database, move
+  // shortcut: the session is stored unencrypted in the app's own database, move
   // it to the system keychain if the app ever ships to other people.
-  String? _token;
+  /// Gets a new [_access] token, once: each answer brings the next one.
+  String? _refresh;
+  String? _access;
+  DateTime _accessEnds = DateTime(0);
+  String _user = '';
+
+  /// The email address signed in with. Stays after a session ends by itself.
   String? account;
   String? error;
   DateTime? syncedAt;
-  bool get connected => _token != null;
+  bool get connected => _refresh != null;
   bool get busy => _running != null;
 
   Future<void>? _running;
@@ -38,43 +47,99 @@ class CloudSync extends ChangeNotifier {
   bool _applying = false;
 
   Future<void> load() async {
-    account = await _db.setting('sync_account');
-    final token = await _db.setting('sync_token') ?? '';
-    _token = token.isEmpty ? null : token;
-  }
-
-  /// Checks [token], syncs, and remembers it only if that worked. Throws a
-  /// [ProviderException] otherwise.
-  Future<void> connect(String token) async {
-    await _running;
-    _token = token;
-    try {
-      final user = await _send('GET', '/user') as Map;
-      await _db.saveSetting('sync_gist', '');
-      await _db.saveSetting('sync_base', '');
-      await _start();
-      if (error case final message?) throw ProviderException(message);
-      account = user['login'] as String;
-      await _db.saveSetting('sync_account', account!);
-      await _db.saveSetting('sync_token', token);
-    } catch (_) {
-      _token = null;
-      error = null;
-      rethrow;
-    } finally {
-      notifyListeners();
+    // Left by the version that synced through GitHub: a token nobody needs.
+    if (await _db.setting('sync_gist') case final String gist
+        when gist.isNotEmpty) {
+      for (final key in ['token', 'account', 'gist', 'base']) {
+        await _db.saveSetting('sync_$key', '');
+      }
     }
+    Future<String?> saved(String key) async =>
+        switch (await _db.setting('sync_$key')) {
+          null || '' => null,
+          final value => value,
+        };
+    account = await saved('account');
+    _user = await saved('user') ?? '';
+    _refresh = await saved('session');
   }
 
-  /// Leaves the gist and what is saved here as they are.
-  Future<void> disconnect() async {
+  /// Signs in, or makes the account first if [create]. Then syncs, which may
+  /// leave an [error]. Throws a [ProviderException] if not signed in.
+  Future<void> signIn(
+    String email,
+    String password, {
+    bool create = false,
+  }) async {
+    await _running;
+    final session = await _auth(
+      create ? 'signup' : 'token?grant_type=password',
+      {'email': email, 'password': password},
+    );
+    if (session['access_token'] == null) {
+      throw const ProviderException(
+        'Open the link in the email you were sent, then sign in',
+      );
+    }
+    // What this device last shared, it may have shared with someone else.
+    await _db.saveSetting('sync_base', '');
+    account = email;
+    await _db.saveSetting('sync_account', email);
+    await _keep(session);
+    notifyListeners();
+    await sync();
+  }
+
+  /// Leaves the synced copy and what is saved here as they are.
+  Future<void> signOut() async {
     _timer?.cancel();
     await _running;
-    _token = account = error = syncedAt = null;
-    for (final key in ['token', 'account', 'gist', 'base']) {
+    try {
+      await _send('POST', '/auth/v1/logout?scope=local', token: await _token());
+    } catch (_) {
+      // Offline or ended already: forgetting it here is what counts.
+    }
+    account = error = syncedAt = null;
+    await _forget();
+    for (final key in ['account', 'user', 'base']) {
       await _db.saveSetting('sync_$key', '');
     }
     notifyListeners();
+  }
+
+  Future<void> _keep(Map session) async {
+    _refresh = session['refresh_token'] as String;
+    await _db.saveSetting('sync_session', _refresh!);
+    _user = (session['user'] as Map)['id'] as String;
+    await _db.saveSetting('sync_user', _user);
+    _access = session['access_token'] as String;
+    _accessEnds = DateTime.now().add(
+      Duration(seconds: session['expires_in'] as int) -
+          const Duration(minutes: 1),
+    );
+  }
+
+  Future<void> _forget() async {
+    _refresh = _access = null;
+    await _db.saveSetting('sync_session', '');
+  }
+
+  Future<String> _token() async {
+    if (_access case final token? when DateTime.now().isBefore(_accessEnds)) {
+      return token;
+    }
+    try {
+      await _keep(
+        await _auth('token?grant_type=refresh_token', {
+          'refresh_token': _refresh,
+        }),
+      );
+    } on ProviderException catch (e) {
+      if (![400, 401, 403].contains(e.statusCode)) rethrow;
+      await _forget();
+      throw const ProviderException('You were signed out. Sign in again');
+    }
+    return _access!;
   }
 
   /// To be called when something that is shared changed. Waits a little, as
@@ -111,9 +176,9 @@ class CloudSync extends ChangeNotifier {
     } on FormatException catch (e) {
       error = 'Could not read the synced copy: ${e.message}';
     } on http.ClientException {
-      error = 'No connection to GitHub';
+      error = 'No connection to the sync service';
     } on TimeoutException {
-      error = 'GitHub took too long to answer';
+      error = 'The sync service took too long to answer';
     } catch (e) {
       error = 'Could not sync: $e';
     } finally {
@@ -123,59 +188,27 @@ class CloudSync extends ChangeNotifier {
   }();
 
   Future<void> _sync() async {
-    final known = await _db.setting('sync_gist') ?? '';
-    var gist = known.isEmpty ? null : await _read(known);
+    var row = await _read();
     // Without the copy it belongs to, the base would make songs look removed.
-    final saved = gist == null ? '' : await _db.setting('sync_base') ?? '';
+    final saved = row == null ? '' : await _db.setting('sync_base') ?? '';
     final base = saved.isEmpty ? null : SyncData.parse(saved);
-    gist ??= await _find();
 
     for (var attempt = 0; attempt < 4; attempt++) {
-      final remote = gist?.data ?? SyncData();
-      final result = await _apply((local) => merge(base, local, remote));
+      final remote = row?.data;
+      final result = await _apply(
+        (local) => merge(base, local, remote ?? SyncData()),
+      );
       final text = result.merged.encode();
-      _Gist? overwritten;
-      var id = gist?.id;
-      if (gist == null) {
-        final made = await _send('POST', '/gists', {
-          'description': 'Super Music: playlists, likes and history',
-          'public': false,
-          'files': {
-            fileName: {'content': text},
-          },
-        }) as Map;
-        id = made['id'] as String;
-      } else if (text != remote.encode()) {
-        final made = await _send('PATCH', '/gists/$id', {
-          'files': {
-            fileName: {'content': text},
-          },
-        }) as Map;
-        final versions = [
-          for (final v in made['history'] as List) (v as Map)['version'],
-        ];
-        // Another device saved in between: take in what was just overwritten.
-        if (versions.length > 1 && versions[1] != gist.version) {
-          final lost = await _read('$id/${versions[1]}');
-          if (lost != null) {
-            overwritten = (
-              id: id!,
-              version: versions[0] as String,
-              data: lost.data,
-            );
-          }
-        }
-      }
-      if (overwritten == null) {
+      if (text == remote?.encode() || await _write(text, row?.version)) {
         // Only what this device really has: the rest was never removed here.
         await _db.saveSetting(
           'sync_base',
           result.merged.within(result.held).encode(),
         );
-        await _db.saveSetting('sync_gist', id!);
         return;
       }
-      gist = overwritten;
+      // Another device saved in between: take that in first.
+      row = await _read();
     }
     throw const ProviderException('Another device keeps saving; trying later');
   }
@@ -204,75 +237,88 @@ class CloudSync extends ChangeNotifier {
     changed();
   }
 
-  /// The oldest one, so that every device picks the same.
-  Future<_Gist?> _find() async {
-    String? id;
-    for (var page = 1; ; page++) {
-      final gists =
-          await _send('GET', '/gists?per_page=100&page=$page') as List;
-      for (final gist in gists.cast<Map>()) {
-        // Newest first.
-        if ((gist['files'] as Map).containsKey(fileName)) {
-          id = gist['id'] as String;
-        }
-      }
-      if (gists.length < 100) break;
-    }
-    return id == null ? null : _read(id);
-  }
+  static const _table = '/rest/v1/user_libraries';
 
-  /// Null if it was deleted.
-  Future<_Gist?> _read(String id) async {
-    final Map gist;
-    try {
-      gist = await _send('GET', '/gists/$id') as Map;
-    } on ProviderException catch (e) {
-      if (e.statusCode == 404) return null;
-      rethrow;
-    }
-    final file = (gist['files'] as Map)[fileName] as Map?;
-    if (file == null) return null;
-    var text = file['content'] as String;
-    if (file['truncated'] == true) {
-      // Over 1 MB. The address itself is the key, so the token stays here.
-      final response = await _client
-          .get(Uri.parse(file['raw_url'] as String))
-          .timeout(const Duration(seconds: 30));
-      if (response.statusCode != 200) {
-        throw const ProviderException('GitHub did not send the synced copy');
-      }
-      text = utf8.decode(response.bodyBytes);
-    }
+  /// Null if nothing was saved yet.
+  Future<_Row?> _read() async {
+    final rows = await _send(
+      'GET',
+      '$_table?select=data,updated_at&user_id=eq.$_user',
+      token: await _token(),
+    ) as List;
+    if (rows.isEmpty) return null;
+    final row = rows.first as Map;
     return (
-      id: gist['id'] as String,
-      version: ((gist['history'] as List).first as Map)['version'] as String,
-      data: SyncData.parse(text),
+      version: row['updated_at'] as String,
+      data: SyncData.parse(jsonEncode(row['data'])),
     );
   }
 
-  Future<Object?> _send(String method, String path, [Object? body]) async {
-    final request =
-        http.Request(method, Uri.parse('https://api.github.com$path'))
-          ..headers.addAll({
-            'Authorization': 'Bearer $_token',
-            'Accept': 'application/vnd.github+json',
-            'User-Agent': userAgent,
-          });
+  /// Saves [text] unless the copy is no longer [version]. Whether it did.
+  Future<bool> _write(String text, String? version) async {
+    final token = await _token();
+    final body = {
+      'user_id': _user,
+      'data': jsonDecode(text),
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    if (version == null) {
+      try {
+        await _send('POST', _table, token: token, body: body);
+        return true;
+      } on ProviderException catch (e) {
+        if (e.statusCode == 409) return false;
+        rethrow;
+      }
+    }
+    final at = Uri.encodeQueryComponent(version);
+    final saved = await _send(
+      'PATCH',
+      '$_table?user_id=eq.$_user&updated_at=eq.$at&select=updated_at',
+      token: token,
+      body: body,
+    );
+    return (saved as List).isNotEmpty;
+  }
+
+  Future<Map> _auth(String path, Object body) async =>
+      await _send('POST', '/auth/v1/$path', body: body) as Map;
+
+  Future<Object?> _send(
+    String method,
+    String path, {
+    String? token,
+    Object? body,
+  }) async {
+    final request = http.Request(method, Uri.parse('https://$_host$path'))
+      ..headers.addAll({
+        'apikey': _key,
+        if (token != null) 'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json',
+        'Prefer': 'return=representation',
+        'User-Agent': userAgent,
+      });
     if (body != null) request.body = jsonEncode(body);
     final response = await http.Response.fromStream(
       await _client.send(request).timeout(const Duration(seconds: 20)),
     ).timeout(const Duration(seconds: 30));
     final status = response.statusCode;
-    if (status >= 200 && status < 300) {
-      return jsonDecode(utf8.decode(response.bodyBytes));
+    Object? answer;
+    try {
+      answer = jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException {
+      // Empty, or a web page from something in between.
     }
-    throw ProviderException(switch (status) {
-      401 => 'GitHub does not accept this token. It may be mistyped or expired',
-      403 || 429 when response.headers['x-ratelimit-remaining'] == '0' =>
-        'GitHub is busy; trying later',
-      403 || 404 when method != 'GET' =>
-        'This token may not write gists. It needs the "gist" permission',
-      _ => 'GitHub returned $status',
+    if (status >= 200 && status < 300) return answer;
+    if (status == 401) _access = null;
+    final details = answer is Map ? answer : const {};
+    throw ProviderException(switch (details['error_code'] ?? details['code']) {
+      'invalid_credentials' => 'Wrong email or password',
+      'user_already_exists' => 'This email has an account already. Sign in',
+      '42501' => 'The user_libraries table does not allow this. See the README',
+      _ when status == 429 => 'Too many attempts. Wait a little',
+      _ when details['msg'] is String => details['msg'] as String,
+      _ => 'The sync service returned $status',
     }, statusCode: status);
   }
 }

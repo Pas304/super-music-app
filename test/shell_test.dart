@@ -127,6 +127,21 @@ void main() {
         expect(tester.takeException(), isNull, reason: page);
       }
 
+      await tester.tap(find.text('Settings').last);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text('Sign in or create account'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text('I need an account'));
+      await tester.pump();
+      await tester.tap(find.text('Create account'));
+      await tester.pump();
+      expect(find.text('Enter your email and password'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pageBack();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+
       await tester.tap(find.text('Search').last);
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Popular song'), findsOneWidget);

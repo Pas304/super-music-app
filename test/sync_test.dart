@@ -21,75 +21,88 @@ Track song(String title, {String source = 'soundcloud'}) => Track(
   uri: source == 'local' ? r'C:\Users\someone\song.mp3' : title,
 );
 
-/// As much of GitHub's gist API as sync uses, for one account.
-class FakeGitHub {
-  static const token = 'good-token';
+/// As much of Supabase as sync uses, for one account.
+class FakeSupabase {
+  static const password = 'good-password';
 
-  /// Every version, oldest first. Empty until the gist is made.
+  /// Every saved copy, oldest first.
   final versions = <String>[];
   bool offline = false;
+  int _sessions = 0;
+  final _live = <String>{};
 
   /// Runs once, just before the next save lands.
   void Function()? beforeSave;
+
+  void endSessions() => _live.clear();
 
   late final client = MockClient((request) async {
     if (offline) throw http.ClientException('offline');
     http.Response json(Object body, [int status = 200]) =>
         http.Response.bytes(utf8.encode(jsonEncode(body)), status);
-    if (request.headers['Authorization'] != 'Bearer $token') {
-      return json({'message': 'Bad credentials'}, 401);
+    final query = request.url.queryParameters;
+    final body = request.body.isEmpty ? const {} : jsonDecode(request.body);
+    http.Response session() {
+      final refresh = 'refresh-${_sessions++}';
+      _live.add(refresh);
+      return json({
+        'access_token': 'access',
+        // Over at once, so every request needs the newest refresh token.
+        'expires_in': 0,
+        'refresh_token': refresh,
+        'user': {'id': 'u1'},
+      });
     }
-    Map<String, Object> gist([int? version]) => {
-      'id': 'g1',
-      'files': {
-        CloudSync.fileName: {
-          'content': versions[version ?? versions.length - 1],
-          'truncated': false,
-        },
-      },
-      'history': [
-        for (var i = version ?? versions.length - 1; i >= 0; i--)
-          {'version': '$i'},
-      ],
-    };
-    String sent() =>
-        jsonDecode(request.body)['files'][CloudSync.fileName]['content']
-            as String;
-    final path = request.url.path;
-    switch ((request.method, path)) {
-      case ('GET', '/user'):
-        return json({'login': 'someone'});
-      case ('GET', '/gists'):
-        return json([if (versions.isNotEmpty) gist()]);
-      case ('POST', '/gists'):
-        expect(jsonDecode(request.body)['public'], false);
-        versions.add(sent());
-        return json(gist(), 201);
-      case ('PATCH', '/gists/g1'):
-        beforeSave?.call();
-        beforeSave = null;
-        versions.add(sent());
-        return json(gist());
-      case ('GET', '/gists/g1') when versions.isNotEmpty:
-        return json(gist());
-      case ('GET', _) when path.startsWith('/gists/g1/'):
-        return json(gist(int.parse(path.split('/').last)));
+
+    switch (request.url.path) {
+      case '/auth/v1/signup':
+        return session();
+      case '/auth/v1/token' when query['grant_type'] == 'password':
+        return body['password'] == password
+            ? session()
+            : json({'code': 400, 'error_code': 'invalid_credentials'}, 400);
+      case '/auth/v1/token':
+        return _live.remove(body['refresh_token'])
+            ? session()
+            : json({'code': 400, 'msg': 'Refresh token is not valid'}, 400);
+      case '/auth/v1/logout':
+        return http.Response('', 204);
     }
-    return json({'message': 'Not Found'}, 404);
+    expect(request.url.path, '/rest/v1/user_libraries');
+    expect(request.headers['Authorization'], 'Bearer access');
+    if (request.method == 'GET') {
+      return json([
+        if (versions.isNotEmpty)
+          {
+            'data': jsonDecode(versions.last),
+            'updated_at': 'v+${versions.length}',
+          },
+      ]);
+    }
+    beforeSave?.call();
+    beforeSave = null;
+    expect(body['user_id'], 'u1');
+    if (request.method == 'POST') {
+      if (versions.isNotEmpty) return json({'code': '23505'}, 409);
+    } else if (query['updated_at'] != 'eq.v+${versions.length}') {
+      return json([]);
+    }
+    versions.add(jsonEncode(body['data']));
+    return json([{}]);
   });
 }
 
 void main() {
-  late FakeGitHub gitHub;
+  late FakeSupabase server;
   late MusicDatabase pc, phone;
   late Directory temp;
   late CloudSync pcSync, phoneSync;
 
   CloudSync syncOf(MusicDatabase db) =>
-      CloudSync(db, onApplied: () async {}, client: gitHub.client);
+      CloudSync(db, onApplied: () async {}, client: server.client);
 
   setUp(() async {
-    gitHub = FakeGitHub();
+    server = FakeSupabase();
     // In files, as databases in memory with one path are one database.
     temp = await Directory.systemTemp.createTemp('sync_test');
     Future<MusicDatabase> open(String name) =>
@@ -130,8 +143,8 @@ void main() {
     await phone.addToPlaylist(await phone.createPlaylist('Phone'), [song('D')]);
     await phone.setLiked(song('D'), true);
 
-    await pcSync.connect(FakeGitHub.token);
-    await phoneSync.connect(FakeGitHub.token);
+    await pcSync.signIn('me@example.com', FakeSupabase.password);
+    await phoneSync.signIn('me@example.com', FakeSupabase.password);
     await pcSync.sync();
     final both = {
       'Mix': ['A', 'B', 'C'],
@@ -159,22 +172,22 @@ void main() {
     expect(await library(phone), after);
 
     // With nothing new, nothing is saved.
-    final saves = gitHub.versions.length;
+    final saves = server.versions.length;
     await syncAll();
-    expect(gitHub.versions, hasLength(saves));
-    expect(gitHub.versions.join(), isNot(contains(FakeGitHub.token)));
+    expect(server.versions, hasLength(saves));
+    expect(server.versions.join(), isNot(contains(FakeSupabase.password)));
   });
 
   test('a new, empty device takes everything and removes nothing', () async {
     await pc.addToPlaylist(await pc.createPlaylist('Mix'), [song('A')]);
-    await pcSync.connect(FakeGitHub.token);
-    await phoneSync.connect(FakeGitHub.token);
+    await pcSync.signIn('me@example.com', FakeSupabase.password);
+    await phoneSync.signIn('me@example.com', FakeSupabase.password);
     await pcSync.sync();
     expect((await library(pc))['Mix'], ['A']);
     expect((await library(phone))['Mix'], ['A']);
 
-    // Neither does a gist that was deleted on GitHub.
-    gitHub.versions.clear();
+    // Neither does a copy that was deleted on the server.
+    server.versions.clear();
     await syncAll();
     expect((await library(pc))['Mix'], ['A']);
     expect((await library(phone))['Mix'], ['A']);
@@ -183,19 +196,19 @@ void main() {
   test('a save by the other device in between is not lost', () async {
     final mix = await pc.createPlaylist('Mix');
     await pc.addToPlaylist(mix, [song('A')]);
-    await pcSync.connect(FakeGitHub.token);
+    await pcSync.signIn('me@example.com', FakeSupabase.password);
     await pc.addToPlaylist(mix, [song('B')]);
-    gitHub.beforeSave = () {
-      final other = SyncData.parse(gitHub.versions.last);
+    server.beforeSave = () {
+      final other = SyncData.parse(server.versions.last);
       final c = songOf(song('C'));
       other.playlists['Mix']!.songs[songId(c)] = c;
-      gitHub.versions.add(other.encode());
+      server.versions.add(other.encode());
     };
     await pcSync.sync();
     expect(pcSync.error, isNull);
     expect((await library(pc))['Mix'], unorderedEquals(['A', 'B', 'C']));
     expect(
-      SyncData.parse(gitHub.versions.last).playlists['Mix']!.songs,
+      SyncData.parse(server.versions.last).playlists['Mix']!.songs,
       hasLength(3),
     );
   });
@@ -203,9 +216,9 @@ void main() {
   test('a file on the PC is a song to find on the phone', () async {
     final id = await pc.createPlaylist('Mix');
     await pc.addToPlaylist(id, [song('Mine', source: 'local'), song('B')]);
-    await pcSync.connect(FakeGitHub.token);
-    expect(gitHub.versions.last, isNot(contains('someone')));
-    await phoneSync.connect(FakeGitHub.token);
+    await pcSync.signIn('me@example.com', FakeSupabase.password);
+    expect(server.versions.last, isNot(contains('someone')));
+    await phoneSync.signIn('me@example.com', FakeSupabase.password);
     final there = await idOf(phone, 'Mix');
     final missing = await phone.missingSongs(there);
     expect(missing.values.single.title, 'Mine');
@@ -223,38 +236,69 @@ void main() {
   test('a wrong token or no connection changes nothing', () async {
     await pc.setLiked(song('A'), true);
     await expectLater(
-      pcSync.connect('typo'),
+      pcSync.signIn('me@example.com', 'typo'),
       throwsA(isA<ProviderException>()),
     );
     expect(pcSync.connected, isFalse);
-    expect(await pc.setting('sync_token') ?? '', isEmpty);
+    expect(await pc.setting('sync_session') ?? '', isEmpty);
 
-    await pcSync.connect(FakeGitHub.token);
-    gitHub.offline = true;
+    await pcSync.signIn('me@example.com', FakeSupabase.password);
+    server.offline = true;
     await pcSync.sync();
     expect(pcSync.error, contains('No connection'));
     expect((await library(pc))['liked'], ['A']);
-    gitHub.offline = false;
+    server.offline = false;
 
     // A damaged copy is reported, and not overwritten.
-    gitHub.versions.add('{"app":"super-music","version":1}');
+    server.versions.add('{"app":"super-music","version":1}');
     await pcSync.sync();
     expect(pcSync.error, contains('damaged'));
-    expect(gitHub.versions, hasLength(2));
+    expect(server.versions, hasLength(2));
     expect((await library(pc))['liked'], ['A']);
 
     final later = syncOf(pc);
     await later.load();
-    expect((later.connected, later.account), (true, 'someone'));
-    await later.disconnect();
-    expect(await pc.setting('sync_token'), '');
+    expect((later.connected, later.account), (true, 'me@example.com'));
+    // A session that ended is not retried forever, and keeps the music.
+    server.endSessions();
+    await later.sync();
+    expect(later.error, contains('Sign in again'));
+    expect(later.connected, isFalse);
+    expect((await library(pc))['liked'], ['A']);
+    await later.signOut();
+    expect(await pc.setting('sync_session'), '');
+    expect(await pc.setting('sync_account'), '');
+  });
+
+  test('two devices that sign up at once both keep their music', () async {
+    await pc.setLiked(song('A'), true);
+    server.beforeSave = () {
+      server.versions.add(
+        SyncData(liked: {songId(songOf(song('B'))): songOf(song('B'))})
+            .encode(),
+      );
+    };
+    await pcSync.signIn('me@example.com', 'x', create: true);
+    expect(pcSync.error, isNull);
+    expect((await library(pc))['liked'], ['A', 'B']);
+  });
+
+  test('the GitHub token of the last version is erased', () async {
+    for (final key in ['token', 'gist', 'account', 'base']) {
+      await pc.saveSetting('sync_$key', 'old');
+    }
+    await pcSync.load();
+    expect(pcSync.connected, isFalse);
+    for (final key in ['token', 'gist', 'account', 'base']) {
+      expect(await pc.setting('sync_$key'), '');
+    }
   });
 
   test('a backup adds to what is there, without the token', () async {
     await pc.addToPlaylist(await pc.createPlaylist('Mix'), [song('A')]);
-    await pcSync.connect(FakeGitHub.token);
+    await pcSync.signIn('me@example.com', FakeSupabase.password);
     final backup = await pcSync.backup();
-    expect(backup, isNot(contains(FakeGitHub.token)));
+    expect(backup, isNot(contains(FakeSupabase.password)));
 
     await phone.setLiked(song('Z'), true);
     await phoneSync.restore(backup);
