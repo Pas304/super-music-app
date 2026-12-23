@@ -31,6 +31,28 @@
       return element;
     };
   </script>
+  <!-- Shows a video in YouTube's own player, for lib/ui/video_panel.dart. -->
+  <script>
+    window.showYouTube = (host, videoId, onEnd) => {
+      const show = () => new YT.Player(host.appendChild(document.createElement('div')), {
+        width: '100%',
+        height: '100%',
+        videoId,
+        playerVars: { autoplay: 1, playsinline: 1 },
+        events: {
+          onStateChange: (e) => e.data === YT.PlayerState.ENDED && onEnd(),
+        },
+      });
+      if (window.YT?.Player) return show();
+      window.onYouTubeIframeAPIReady = show;
+      if (document.getElementById('youtube-api')) return;
+      const script = document.createElement('script');
+      script.id = 'youtube-api';
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.onerror = () => script.remove(); // Tried again with the next video.
+      document.head.append(script);
+    };
+  </script>
 </head>
 <body>
   <script src="flutter_bootstrap.js" async></script>

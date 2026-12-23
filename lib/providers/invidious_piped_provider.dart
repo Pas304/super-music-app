@@ -84,17 +84,21 @@ class InvidiousPipedProvider
     return tracks;
   }
 
+  bool get _failedLately {
+    final failed = _streamsFailedAt;
+    return failed != null &&
+        DateTime.now().difference(failed) < const Duration(minutes: 5);
+  }
+
   /// Results that cannot be played are worse than none, so say so up front.
   Future<void> _requireStreams(Track sample) async {
     if (_streamer != null) return;
-    final failed = _streamsFailedAt;
-    if (failed == null ||
-        DateTime.now().difference(failed) > const Duration(minutes: 5)) {
+    if (!_failedLately) {
       try {
         await resolve(sample);
         return;
       } catch (_) {
-        _streamsFailedAt = DateTime.now();
+        // Remembered by resolve.
       }
     }
     throw const ProviderException(
@@ -155,6 +159,20 @@ class InvidiousPipedProvider
 
   @override
   Future<Uri> resolve(Track track) async {
+    // In browsers YouTube's own player is waiting to take over.
+    if (kIsWeb && _streamer == null && _failedLately) {
+      throw const ProviderException('no public server is answering right now');
+    }
+    try {
+      return await _resolve(track);
+    } catch (_) {
+      // One missing song says nothing about a server that gave others.
+      if (_streamer == null) _streamsFailedAt = DateTime.now();
+      rethrow;
+    }
+  }
+
+  Future<Uri> _resolve(Track track) async {
     final (server, uri) = await _first(_streamer, (server) async {
       final json = await _get(
         server,

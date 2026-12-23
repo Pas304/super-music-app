@@ -40,6 +40,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
             : message,
       );
     });
+    player.playingStream.listen((playing) {
+      if (playing) video.value = null;
+    });
     trackStream.listen((track) {
       mediaItem.add(track == null ? null : _item(track));
       if (track != null) unawaited(_db.touchCachedTrack(track.id));
@@ -87,6 +90,16 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<List<Track>> Function()? _more;
   bool _extending = false;
 
+  /// The song that YouTube's own player shows, in browsers only. It stands
+  /// outside the queue: a locked phone or a hidden page would stop it.
+  final video = ValueNotifier<Track?>(null);
+  VoidCallback? _afterVideo;
+
+  void videoEnded() {
+    video.value = null;
+    _afterVideo?.call();
+  }
+
   /// Finds a song that does not play on another source, and keeps that one.
   Future<Track?> Function(Track track)? findElsewhere;
   bool _starting = false;
@@ -125,6 +138,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   }) async {
     final request = ++_request;
     _more = more;
+    video.value = null;
     if (index == null) {
       index = tracks.indexWhere(_queueable);
       if (index < 0) index = 0;
@@ -132,7 +146,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final selected = tracks[index];
     Future<Track?> elsewhere() async => findElsewhere?.call(selected);
     final attempts = [() async => selected, elsewhere];
-    // Public YouTube servers rarely give audio, so there they come last.
+    // Public YouTube servers are unreliable, so there they come last.
     final order = _queueable(selected) ? attempts : attempts.reversed;
     Object? problem;
     _starting = true;
@@ -154,6 +168,15 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       }
     } finally {
       if (request == _request) _starting = false;
+    }
+    if (kIsWeb && selected.providerId == 'invidious_piped') {
+      final next = index + 1;
+      _afterVideo = next < tracks.length
+          ? () => unawaited(playTracks(tracks, index: next))
+          : null;
+      await pause();
+      if (request == _request) video.value = selected;
+      return;
     }
     final reason = problem is PlayerException
         ? 'it is unavailable right now'
