@@ -1,0 +1,300 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:super_music_app/audio/player_handler.dart';
+import 'package:super_music_app/core/app_controller.dart';
+import 'package:super_music_app/core/database.dart';
+import 'package:super_music_app/core/models.dart';
+import 'package:super_music_app/lyrics/lyrics.dart';
+import 'package:super_music_app/main.dart';
+import 'package:super_music_app/providers/cover_art.dart';
+import 'package:super_music_app/providers/local_provider.dart';
+import 'package:super_music_app/providers/music_provider.dart';
+import 'package:super_music_app/theme/app_theme.dart';
+import 'package:super_music_app/ui/now_playing.dart';
+import 'package:super_music_app/ui/player_bar.dart';
+import 'package:super_music_app/ui/queue.dart';
+import 'package:super_music_app/ui/track_list.dart';
+
+class FakeOnline
+    implements MusicProvider, DiscoveryProvider, CollectionProvider {
+  Track _track(String title) => Track(
+    id: 'online:$title',
+    providerId: id,
+    title: title,
+    artist: 'An artist with a name that is far too long for a phone',
+    duration: const Duration(hours: 1),
+    uri: title,
+  );
+
+  @override
+  String get id => 'online';
+  @override
+  String get name => 'Online';
+  @override
+  Future<List<Track>> discover() async => [_track('Popular song')];
+  @override
+  Future<List<Track>> search(String query) async => [_track('Found $query')];
+  @override
+  Future<List<Collection>> searchCollections(String query) async => [
+    Collection(
+      id: 'a',
+      providerId: id,
+      title: 'An album $query',
+      kind: CollectionKind.album,
+    ),
+  ];
+  @override
+  Future<List<Track>> tracksIn(Collection collection) async => [
+    _track('Album song'),
+  ];
+  @override
+  Future<Uri> resolve(Track track) => throw UnimplementedError();
+}
+
+const liked = Track(
+  id: 'online:l',
+  providerId: 'online',
+  title: 'A song with a heart',
+  uri: 'l',
+);
+
+void main() {
+  for (final (name, size) in [
+    ('iPhone', const Size(375, 667)),
+    ('desktop', const Size(1280, 720)),
+  ]) {
+    testWidgets('$name layout: every page renders', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final controller = (await tester.runAsync(() async {
+        final db = await MusicDatabase.open(
+          databaseFactoryFfiNoIsolate,
+          inMemoryDatabasePath,
+        );
+        final local = LocalProvider(db, root: '', artDir: '');
+        final providers = ProviderRegistry()
+          ..register(local)
+          ..register(FakeOnline());
+        return AppController(
+          db: db,
+          providers: providers,
+          local: local,
+          player: PlayerHandler(
+            providers,
+            db,
+            cacheDir: '',
+            artUri: (_) => null,
+          ),
+          lyrics: LyricsService(
+            db,
+            client: MockClient((_) async => http.Response('', 404)),
+          ),
+          covers: CoverArt(
+            db,
+            client: MockClient((_) async => http.Response('{}', 200)),
+          ),
+          builtInThemes: [
+            AppTheme.parse(File('themes/midnight.json').readAsStringSync()),
+          ],
+        );
+      }))!;
+      await tester.pumpWidget(MusicApp(controller: controller));
+
+      final phone = size.width < 720;
+      expect(find.byType(NavigationBar), phone ? findsOneWidget : findsNothing);
+      expect(find.byType(PlayerBar), phone ? findsNothing : findsOneWidget);
+      expect(find.byTooltip('Queue'), phone ? findsNothing : findsOneWidget);
+      expect(find.text('My Wave'), findsOneWidget);
+      for (final page in [
+        'Search',
+        'Playlists',
+        'Equalizer',
+        'Settings',
+        'Library',
+        'Home',
+      ]) {
+        await tester.tap(find.text(page).last);
+        await tester.pump(const Duration(seconds: 1));
+        expect(tester.takeException(), isNull, reason: page);
+      }
+
+      await tester.tap(find.text('Search').last);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Popular song'), findsOneWidget);
+      expect(find.byTooltip('More options'), findsWidgets);
+      await tester.enterText(find.byType(TextFormField).first, 'x');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Found x'), findsOneWidget);
+      await tester.tap(find.text('An album x'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Album song'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      const big = '0000000000000000000001';
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => call.method == 'Clipboard.getData'
+            ? {'text': 'https://open.spotify.com/track/$big'}
+            : null,
+      );
+      final spotify = MockClient(
+        (request) async => http.Response(
+          request.url.path.startsWith('/playlist/')
+              ? '<meta name="music:song_count" content="175"/>'
+              : '<script id="__NEXT_DATA__" type="application/json">'
+                    '${jsonEncode({
+                      'props': {
+                        'pageProps': {
+                          'state': {
+                            'data': {
+                              'entity': {
+                                'name': 'A playlist with quite a long name to fit',
+                                'title': 'Copied song',
+                                'artists': [
+                                  {'name': 'Someone'},
+                                ],
+                                'trackList': [
+                                  if (request.url.path.endsWith(big))
+                                    for (var i = 0; i < 98; i++) {'title': 'Song $i', 'subtitle': 'X'},
+                                  {'title': 'Found', 'subtitle': ''},
+                                  {
+                                    'title': 'Nowhere', 'subtitle': 'Nobody',
+                                    // Too short to be the only song the fake source has.
+                                    'duration': 1000,
+                                  },
+                                ],
+                              },
+                            },
+                          },
+                        },
+                      },
+                    })}</script>',
+          200,
+        ),
+      );
+      Future<void> tap(String text) async {
+        await tester.ensureVisible(find.text(text).last);
+        await tester.pump();
+        await tester.tap(find.text(text).last);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        for (var i = 0; i < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 200));
+        }
+        expect(tester.takeException(), isNull, reason: text);
+      }
+
+      await http.runWithClient(() async {
+        await tap('Playlists');
+        await tap('Import playlist');
+        await tap('CSV / JSON file');
+        expect(find.text('Choose file'), findsOneWidget);
+        await tap('Spotify link');
+        await tap('Find playlist');
+        expect(find.textContaining('Paste a link like'), findsOneWidget);
+        await tester.enterText(
+          find.byType(TextField).last,
+          'https://open.spotify.com/playlist/$big',
+        );
+        await tap('Find playlist');
+        expect(find.text('Songs: 100 of 175'), findsOneWidget);
+        await tap('Add copied songs');
+        expect(find.text('Songs: 101 of 175'), findsOneWidget);
+        await tap('Back');
+        await tester.enterText(
+          find.byType(TextField).last,
+          'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        );
+        await tap('Find playlist');
+        expect(find.text('Songs: 2'), findsOneWidget);
+        await tap('Import');
+        expect(find.textContaining('with 1 of 2 songs'), findsOneWidget);
+        expect(find.text('Nowhere'), findsOneWidget);
+        await tap('Done');
+        expect(find.text('Tracks: 1 (not found: 1)'), findsOneWidget);
+        await tap('A playlist with quite a long name to fit');
+        await tap('Find them');
+        await tap('Find');
+        await tap('Found Nobody Nowhere');
+        expect(find.text('Every song has a match.'), findsOneWidget);
+        await tap('Done');
+        await tap('All playlists');
+      }, () => spotify);
+      expect(find.text('Tracks: 2'), findsOneWidget);
+
+      await tester.runAsync(
+        () => controller.toggleLike(controller.library.firstOrNull ?? liked),
+      );
+      await tap('Liked songs');
+      expect(find.text(liked.title), findsOneWidget);
+      await tester.tap(find.byTooltip('More options').hitTestable().first);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        find.byWidgetPredicate((w) => w is PopupMenuItem),
+        findsNWidgets(9),
+      );
+      expect(find.text('Unlike'), findsOneWidget);
+      await tap("Don't recommend");
+      expect(controller.recommends(liked), isFalse);
+      await tester.tap(find.byTooltip('More options').hitTestable().first);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      await tap('Recommend again');
+      expect(controller.recommends(liked), isTrue);
+
+      expect(find.text('1 song • 0 min'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).hitTestable(), 'zzz');
+      await tester.pump();
+      expect(find.text('No song here matches'), findsOneWidget);
+      expect(find.byType(TrackTile).hitTestable(), findsNothing);
+      await tester.enterText(find.byType(TextField).hitTestable(), 'HEART');
+      await tester.pump();
+      expect(find.byType(TrackTile).hitTestable(), findsOneWidget);
+      await tap('All playlists');
+      await tap('Home');
+      expect(find.text('Mix 1'), findsWidgets);
+
+      openQueue(tester.element(find.text('My Wave')));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Up next'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byTooltip('Close queue'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+
+      openKaraoke(tester.element(find.text('My Wave')));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(KaraokeScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(KaraokeScreen), findsNothing);
+
+      openNowPlaying(tester.element(find.text('My Wave')));
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull);
+      // The next layout would otherwise share this in-memory database.
+      await tester.runAsync(controller.db.close);
+    });
+  }
+}

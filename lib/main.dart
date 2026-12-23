@@ -1,0 +1,124 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/services.dart';
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
+import 'package:just_audio_platform_interface/just_audio_platform_interface.dart'
+    show JustAudioPlatform;
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'audio/player_handler.dart';
+import 'core/app_controller.dart';
+import 'core/database.dart';
+import 'lyrics/lyrics.dart';
+import 'providers/audius_provider.dart';
+import 'providers/cover_art.dart';
+import 'providers/invidious_piped_provider.dart';
+import 'providers/local_provider.dart';
+import 'providers/music_provider.dart';
+import 'providers/soundcloud_provider.dart';
+import 'theme/app_theme.dart';
+import 'ui/shell.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // One engine on both platforms, so gapless and the equalizer behave the same.
+  JustAudioMediaKit.title = 'Super Music App';
+  JustAudioMediaKit.prefetchPlaylist = true;
+  // Pitch control rewrites mpv's filter chain and would erase the equalizer.
+  JustAudioMediaKit.pitch = false;
+  JustAudioMediaKit.ensureInitialized(iOS: true);
+  // The default gives up after 5 seconds, too soon for free servers.
+  await (JustAudioPlatform.instance as JustAudioMediaKit).setMpvProperty(
+    'network-timeout',
+    '30',
+  );
+  await (await AudioSession.instance).configure(
+    const AudioSessionConfiguration.music(),
+  );
+
+  final support = (await getApplicationSupportDirectory()).path;
+  final documents = (await getApplicationDocumentsDirectory()).path;
+  final artDir = p.join(support, 'art');
+  final cacheDir = p.join(support, 'cache');
+  for (final dir in [artDir, cacheDir]) {
+    await Directory(dir).create(recursive: true);
+  }
+  // Downloads cut off by a crash or a forced quit.
+  await for (final file in Directory(cacheDir).list()) {
+    if (file.path.endsWith('.part')) await file.delete();
+  }
+
+  final db = await MusicDatabase.open(
+    Platform.isIOS ? databaseFactorySqflitePlugin : databaseFactoryFfi,
+    p.join(support, 'music.db'),
+  );
+  final local = LocalProvider(db, root: documents, artDir: artDir);
+  // Searched and matched in this order.
+  final providers = ProviderRegistry()
+    ..register(local)
+    ..register(SoundCloudProvider())
+    ..register(AudiusProvider())
+    ..register(InvidiousPipedProvider());
+
+  final covers = CoverArt(db);
+  final player = await AudioService.init(
+    builder: () => PlayerHandler(
+      providers,
+      db,
+      cacheDir: cacheDir,
+      artUri: (track) => switch (covers.of(track)) {
+        null => null,
+        final art when art.startsWith('http') => Uri.parse(
+          sizedCover(art, 600),
+        ),
+        final art => Uri.file(p.join(artDir, art)),
+      },
+    ),
+  );
+
+  final controller = AppController(
+    db: db,
+    providers: providers,
+    local: local,
+    player: player,
+    lyrics: LyricsService(db),
+    covers: covers,
+    builtInThemes: [
+      for (final name in ['midnight', 'daylight', 'terminal'])
+        AppTheme.parse(await rootBundle.loadString('themes/$name.json')),
+    ],
+  );
+  await controller.load();
+  runApp(MusicApp(controller: controller));
+  // Whoever switches YouTube on wants to keep it.
+  if (providers.disabled.contains(AppController.youTube)) {
+    unawaited(controller.leaveYouTube());
+  }
+}
+
+class MusicApp extends StatelessWidget {
+  const MusicApp({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) => AppScope(
+    controller: controller,
+    child: Builder(
+      builder: (context) => MaterialApp(
+        title: 'Super Music App',
+        debugShowCheckedModeBanner: false,
+        theme: AppScope.of(context).theme.toThemeData(),
+        home: const AppShell(),
+      ),
+    ),
+  );
+}

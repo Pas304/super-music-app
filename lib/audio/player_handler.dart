@@ -1,0 +1,423 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
+import 'package:just_audio_platform_interface/just_audio_platform_interface.dart'
+    show JustAudioPlatform;
+import 'package:path/path.dart' as p;
+
+import '../core/database.dart';
+import '../core/models.dart';
+import '../providers/music_provider.dart';
+import 'equalizer.dart';
+import 'lazy_audio_source.dart';
+import 'segmented_audio.dart';
+
+/// Owns the player and mirrors its state to the OS media controls.
+class PlayerHandler extends BaseAudioHandler with SeekHandler {
+  PlayerHandler(
+    this._providers,
+    this._db, {
+    required this.cacheDir,
+    required this.artUri,
+  }) {
+    player.playbackEventStream.listen((_) => _broadcast(), onError: (_) {});
+    player.playingStream.listen((_) => _broadcast());
+    player.errorStream.listen((e) {
+      final message = e.message ?? 'Playback failed';
+      // Online tracks go through a local proxy, whose address says nothing.
+      _errors.add(
+        message.contains('//127.0.0.1')
+            ? 'That song is unavailable right now'
+            : message,
+      );
+    });
+    trackStream.listen((track) {
+      mediaItem.add(track == null ? null : _item(track));
+      if (track != null) unawaited(_db.touchCachedTrack(track.id));
+    });
+    player.currentIndexStream.listen((_) => unawaited(_extend()));
+    // Whatever plays becomes available offline. Waiting until it has buffered
+    // keeps the save from competing with playback for a slow server.
+    player.bufferedPositionStream.listen((buffered) {
+      final current = track;
+      final duration = player.duration;
+      if (dataSaver ||
+          current == null ||
+          current.id == _autoSaved ||
+          duration == null) {
+        return;
+      }
+      if (duration > Duration.zero &&
+          buffered >= duration - const Duration(seconds: 2)) {
+        _autoSaved = current.id;
+        unawaited(download(current, quiet: true));
+      }
+    });
+  }
+
+  final ProviderRegistry _providers;
+  final MusicDatabase _db;
+  final String cacheDir;
+  final Uri? Function(Track track) artUri;
+  final player = AudioPlayer();
+  final _errors = StreamController<String>.broadcast();
+  final _cached = StreamController<Track?>.broadcast();
+
+  /// Ids of tracks being saved for offline use.
+  final downloading = ValueNotifier(const <String>{});
+  Future<void> _downloads = Future.value();
+  int _cacheLimit = defaultCacheLimit;
+  int _request = 0;
+  String? _autoSaved;
+
+  /// Fetches every song once at most. The player asks for the next song while
+  /// this one plays: that request becomes a download, played from disk. A song
+  /// that was picked by hand streams right away and is not saved.
+  bool dataSaver = false;
+  Future<List<Track>> Function()? _more;
+  bool _extending = false;
+
+  /// The request whose queue is in the player; behind [_request] while loading.
+  int _loaded = 0;
+
+  static const defaultCacheLimit = 2 * 1024 * 1024 * 1024;
+
+  Stream<String> get errors => _errors.stream;
+
+  /// Emits a track once it is available offline, or null when any were removed.
+  Stream<Track?> get cached => _cached.stream;
+
+  Track? get track => player.sequenceState.currentSource?.tag as Track?;
+  late final Stream<Track?> trackStream = player.sequenceStateStream
+      .map((s) => s.currentSource?.tag as Track?)
+      .distinct((a, b) => a?.id == b?.id)
+      .asBroadcastStream();
+
+  /// Whether the queue is endless.
+  bool get isRadio => _more != null;
+
+  /// With [more], the queue never ends: it is asked for songs near the end.
+  Future<void> playTracks(
+    List<Track> tracks, {
+    int index = 0,
+    Future<List<Track>> Function()? more,
+  }) async {
+    final request = ++_request;
+    _more = more;
+    final selected = tracks[index];
+    try {
+      // The chosen track must resolve; other unavailable ones just drop out.
+      final sources = await Future.wait([
+        for (final track in tracks)
+          identical(track, selected)
+              ? _source(track, selected: true)
+              : _source(track)
+                    .then<AudioSource?>((s) => s, onError: (_) => null),
+      ]);
+      if (request != _request) return;
+      await _load(
+        sources.nonNulls.toList(),
+        sources.take(index).nonNulls.length,
+      );
+      if (request != _request) return;
+      _loaded = request;
+      unawaited(play());
+      unawaited(_extend());
+    } on PlayerException {
+      // Already reported through errorStream.
+    } on PlayerInterruptedException {
+      // A newer request took over.
+    } catch (error) {
+      if (request == _request) {
+        _errors.add('Could not play ${selected.title}: $error');
+      }
+    }
+  }
+
+  /// Puts [tracks] last in the queue, or right after the current song.
+  Future<void> addToQueue(List<Track> tracks, {bool next = false}) async {
+    if (player.sequence.isEmpty) return playTracks(tracks);
+    try {
+      final sources = await Future.wait(tracks.map(_source));
+      final ended = player.processingState == ProcessingState.completed;
+      final index = next
+          ? (player.currentIndex ?? 0) + 1
+          : player.sequence.length;
+      await player.insertAudioSources(index, sources);
+      if (!ended) return;
+      await player.seek(Duration.zero, index: index);
+      unawaited(play());
+    } catch (error) {
+      _errors.add('Could not queue ${tracks.first.title}: $error');
+    }
+  }
+
+  /// Takes the songs that [refused] picks out of an endless queue.
+  Future<void> dropFromRadio(bool Function(Track track) refused) async {
+    if (!isRadio) return;
+    final current = player.currentIndex ?? 0;
+    for (var i = player.sequence.length - 1; i > current; i--) {
+      if (refused(player.sequence[i].tag as Track)) {
+        await player.removeAudioSourceAt(i);
+      }
+    }
+    if (track case final playing? when refused(playing)) await skipToNext();
+  }
+
+  Future<void> _extend() async {
+    final more = _more;
+    final index = player.currentIndex;
+    if (more == null || _extending || index == null) return;
+    if (_loaded != _request) return;
+    if (index < player.sequence.length - 3) return;
+    _extending = true;
+    final request = _request;
+    try {
+      for (final track in await more()) {
+        final source = await _source(track);
+        if (request != _request) return;
+        // One at a time: the media_kit bridge misplaces songs added together.
+        await player.addAudioSources([source]);
+      }
+    } catch (_) {
+      // Offline, perhaps. The next song change tries again.
+    } finally {
+      _extending = false;
+    }
+  }
+
+  /// The media_kit bridge never completes a load that fails, so watch for the
+  /// error as well.
+  Future<void> _load(List<AudioSource> sources, int index) {
+    final failed = Completer<void>();
+    final errors = player.errorStream.listen((e) {
+      if (!failed.isCompleted) failed.completeError(e);
+    });
+    return Future.any([
+      player.setAudioSources(sources, initialIndex: index),
+      failed.future,
+    ]).timeout(const Duration(seconds: 20)).whenComplete(errors.cancel);
+  }
+
+  /// The rest of an online queue resolves only when its turn comes: stream links
+  /// expire, and free services should not get a request per queued track.
+  Future<AudioSource> _source(Track track, {bool selected = false}) async {
+    final file = await _cachedFile(track);
+    if (file != null) return AudioSource.uri(file.uri, tag: track);
+    final provider = _providers[track.providerId];
+    if (track.providerId == 'local') {
+      return AudioSource.uri(await provider.resolve(track), tag: track);
+    }
+    return LazyAudioSource(
+      () => provider.resolve(track),
+      // Looked up now, so a failure can be reported with its reason.
+      uri: selected ? await provider.resolve(track) : null,
+      saved: () => _fetchAhead(track),
+      tag: track,
+    );
+  }
+
+  Future<File?> _fetchAhead(Track track) async {
+    if (dataSaver && track.id != this.track?.id) {
+      // The player gives up on a silent source after 30 seconds.
+      await download(
+        track,
+        quiet: true,
+      ).timeout(const Duration(seconds: 20), onTimeout: () {});
+    }
+    return _cachedFile(track);
+  }
+
+  Future<File?> _cachedFile(Track track) async {
+    final name = await _db.cachedFile(track.id);
+    if (name == null) return null;
+    final file = File(p.join(cacheDir, name));
+    return await file.exists() ? file : null;
+  }
+
+  /// Saves an online track for offline use. Separate from playback because
+  /// just_audio's LockCachingAudioSource cannot finish its file on Windows.
+  Future<void> download(Track track, {bool quiet = false}) async {
+    if (track.providerId == 'local') return;
+    if (await _cachedFile(track) != null) return _db.touchCachedTrack(track.id);
+    if (downloading.value.contains(track.id)) return;
+    downloading.value = {...downloading.value, track.id};
+    // One at a time, so the space check below cannot be raced.
+    final job = _downloads.then((_) => _download(track));
+    _downloads = job.catchError((_) {});
+    try {
+      await job;
+      _cached.add(track);
+    } catch (error) {
+      if (!quiet) _errors.add('Could not download ${track.title}: $error');
+    } finally {
+      downloading.value = {...downloading.value}..remove(track.id);
+    }
+  }
+
+  Future<void> _download(Track track) async {
+    final uri = await _providers[track.providerId].resolve(track);
+    final name = sha1.convert(utf8.encode(track.id)).toString();
+    final part = File(p.join(cacheDir, '$name.part'));
+    final client = http.Client();
+    try {
+      final response = await client
+          .send(http.Request('GET', uri)..headers['User-Agent'] = userAgent)
+          .timeout(const Duration(seconds: 30));
+      final type = (response.headers['content-type'] ?? '').toLowerCase();
+      if (response.statusCode != 200 || type.startsWith('text/')) {
+        throw const ProviderException('the source did not send an audio file');
+      }
+      var audio = response.stream as Stream<List<int>>;
+      var length = response.contentLength ?? 0;
+      if (type.contains('mpegurl')) {
+        final pieces = await SegmentedAudio.open(
+          client,
+          uri,
+          await response.stream.bytesToString(),
+        );
+        length = pieces.length;
+        audio = await pieces.read(0, length);
+      }
+      await _trimCache(reserve: length);
+      var bytes = 0;
+      final sink = part.openWrite();
+      try {
+        await sink.addStream(
+          audio.timeout(const Duration(seconds: 30)).map((chunk) {
+            bytes += chunk.length;
+            if (bytes > _cacheLimit) throw _tooLarge;
+            return chunk;
+          }),
+        );
+      } finally {
+        await sink.close();
+      }
+      await part.rename(p.join(cacheDir, name));
+      await _db.addCachedTrack(track, name, bytes);
+      await _trimCache();
+    } finally {
+      client.close();
+      if (await part.exists()) await part.delete();
+    }
+  }
+
+  static const _tooLarge = ProviderException(
+    'it is larger than the cache limit',
+  );
+
+  /// Applies a new limit in bytes, removing the least recently played at once.
+  Future<void> setCacheLimit(int bytes) async {
+    _cacheLimit = bytes;
+    await _trimCache();
+  }
+
+  Future<void> _trimCache({int reserve = 0}) async {
+    if (reserve > _cacheLimit) throw _tooLarge;
+    final entries = await _db.cachedTracks();
+    var total = entries.fold(reserve, (sum, e) => sum + e.bytes);
+    var removed = false;
+    for (final entry in entries) {
+      if (total <= _cacheLimit) break;
+      if (entry.trackId == track?.id) continue;
+      if (await _deleteCached(entry.trackId, entry.file)) {
+        total -= entry.bytes;
+        removed = true;
+      }
+    }
+    if (removed) _cached.add(null);
+  }
+
+  Future<void> removeDownload(Track track) async {
+    final name = await _db.cachedFile(track.id);
+    if (name == null) return;
+    if (await _deleteCached(track.id, name)) {
+      _cached.add(null);
+    } else {
+      _errors.add('${track.title} is in use; try again after it stops playing');
+    }
+  }
+
+  /// False if the file is still open, in which case it stays listed.
+  Future<bool> _deleteCached(String trackId, String name) async {
+    final file = File(p.join(cacheDir, name));
+    try {
+      if (await file.exists()) await file.delete();
+    } on FileSystemException {
+      return false;
+    }
+    await _db.removeCachedTrack(trackId);
+    return true;
+  }
+
+  Future<void> setEqualizer(List<double> gains) async {
+    if (JustAudioPlatform.instance case final JustAudioMediaKit engine) {
+      await engine.setMpvProperty('replaygain-fallback', '${eqPreamp(gains)}');
+      await engine.setMpvProperty('af', eqFilter(gains));
+    }
+  }
+
+  @override
+  Future<void> play() => player.play();
+  @override
+  Future<void> pause() => player.pause();
+  @override
+  Future<void> seek(Duration position) => player.seek(position);
+  @override
+  Future<void> skipToNext() => player.seekToNext();
+  @override
+  Future<void> skipToPrevious() => player.position > const Duration(seconds: 3)
+      ? player.seek(Duration.zero)
+      : player.seekToPrevious();
+  @override
+  Future<void> stop() async {
+    await player.stop();
+    await super.stop();
+  }
+
+  MediaItem _item(Track track) => MediaItem(
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    duration: track.duration ?? player.duration,
+    artUri: artUri(track),
+  );
+
+  void _broadcast() {
+    // Untagged files only reveal their duration once loaded.
+    final item = mediaItem.value;
+    if (item != null && item.duration == null && player.duration != null) {
+      mediaItem.add(item.copyWith(duration: player.duration));
+    }
+    playbackState.add(
+      PlaybackState(
+        controls: [
+          MediaControl.skipToPrevious,
+          player.playing ? MediaControl.pause : MediaControl.play,
+          MediaControl.skipToNext,
+        ],
+        systemActions: const {MediaAction.seek},
+        processingState: switch (player.processingState) {
+          ProcessingState.idle => AudioProcessingState.idle,
+          ProcessingState.loading => AudioProcessingState.loading,
+          ProcessingState.buffering => AudioProcessingState.buffering,
+          ProcessingState.ready => AudioProcessingState.ready,
+          ProcessingState.completed => AudioProcessingState.completed,
+        },
+        playing: player.playing,
+        updatePosition: player.position,
+        bufferedPosition: player.bufferedPosition,
+        speed: player.speed,
+        queueIndex: player.currentIndex,
+      ),
+    );
+  }
+}

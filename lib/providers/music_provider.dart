@@ -1,0 +1,154 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../core/models.dart';
+
+/// A source of music. Implement this and pass it to [ProviderRegistry.register]
+/// to add one; nothing else in the app needs to change. The interfaces below
+/// are optional extras.
+abstract interface class MusicProvider {
+  /// Stable and unique: it is stored with every track.
+  String get id;
+  String get name;
+
+  Future<List<Track>> search(String query);
+
+  /// Turns a track into something playable, either a `file:` or `http(s):` URI.
+  /// Called right before playback, so short-lived stream URLs are fine. An HLS
+  /// stream has to be a single, unencrypted playlist.
+  Future<Uri> resolve(Track track);
+}
+
+/// Has something to show on Home before the user searches.
+abstract interface class DiscoveryProvider {
+  Future<List<Track>> discover();
+}
+
+/// Can suggest songs that go well with one of its own tracks.
+abstract interface class RadioProvider {
+  Future<List<Track>> similar(Track track);
+}
+
+/// Has charts for Home.
+abstract interface class ChartsProvider {
+  Future<List<Collection>> topAlbums();
+  Future<List<Track>> topInGenre(String genre);
+}
+
+/// Can search albums and artists as well as tracks.
+abstract interface class CollectionProvider {
+  Future<List<Collection>> searchCollections(String query);
+  Future<List<Track>> tracksIn(Collection collection);
+}
+
+/// Offers more than one bitrate.
+abstract interface class BandwidthProvider {
+  /// Whether [MusicProvider.resolve] should pick a light stream.
+  abstract bool dataSaver;
+}
+
+/// Has one text setting, shown on the Settings page and stored for it.
+abstract interface class ConfigurableProvider {
+  String get configLabel;
+  String get configHelp;
+  String get config;
+
+  /// Throws a [FormatException] if [value] is unusable; empty clears it.
+  set config(String value);
+}
+
+/// A failure whose message is meant for the user.
+class ProviderException implements Exception {
+  const ProviderException(this.message, {this.statusCode});
+
+  final String message;
+  final int? statusCode;
+
+  @override
+  String toString() => message;
+}
+
+const userAgent = 'FlutterMusicPlayer/0.1';
+
+Future<Object?> getJson(
+  http.Client client,
+  Uri uri, {
+  Duration busyDelay = const Duration(seconds: 2),
+}) async {
+  Future<http.Response> ask() => client
+      .get(uri, headers: {'User-Agent': userAgent})
+      .timeout(const Duration(seconds: 6));
+  var response = await ask();
+  // Busy, not broken: wait as long as it asks, within reason.
+  for (var i = 1; response.statusCode == 429 && i <= 3; i++) {
+    final seconds = int.tryParse(response.headers['retry-after'] ?? '');
+    await Future<void>.delayed(
+      seconds != null && seconds <= 10
+          ? Duration(seconds: seconds)
+          : busyDelay * i,
+    );
+    response = await ask();
+  }
+  if (response.statusCode != 200) {
+    throw ProviderException(
+      '${uri.host} returned ${response.statusCode}',
+      statusCode: response.statusCode,
+    );
+  }
+  return jsonDecode(utf8.decode(response.bodyBytes));
+}
+
+typedef ProviderResult = ({List<Track> tracks, List<Collection> collections});
+
+class ProviderRegistry {
+  final _providers = <String, MusicProvider>{};
+
+  /// Ids the user switched off. Their saved tracks still play.
+  final disabled = <String>{};
+
+  void register(MusicProvider provider) {
+    if (_providers.containsKey(provider.id)) {
+      throw ArgumentError('Provider "${provider.id}" is already registered');
+    }
+    _providers[provider.id] = provider;
+  }
+
+  MusicProvider operator [](String id) =>
+      _providers[id] ?? (throw StateError('No provider "$id" is installed'));
+
+  Iterable<MusicProvider> get all => _providers.values;
+  Iterable<MusicProvider> get enabled =>
+      all.where((provider) => !disabled.contains(provider.id));
+
+  /// One future per enabled provider, so a slow or failing one holds nobody up.
+  Map<MusicProvider, Future<ProviderResult>> search(String query) => {
+    for (final provider in enabled) provider: _guard(_search(provider, query)),
+  };
+
+  Map<MusicProvider, Future<ProviderResult>> discover() => {
+    for (final provider in enabled)
+      if (provider case final DiscoveryProvider source)
+        provider: _guard(
+          source.discover().then(
+            (t) => (tracks: t, collections: const <Collection>[]),
+          ),
+        ),
+  };
+
+  Future<ProviderResult> _search(MusicProvider provider, String query) async {
+    final collections = provider is CollectionProvider
+        ? (provider as CollectionProvider)
+              .searchCollections(query)
+              .catchError((_) => const <Collection>[])
+        : Future.value(const <Collection>[]);
+    return (
+      tracks: await provider.search(query),
+      collections: await collections,
+    );
+  }
+
+  Future<ProviderResult> _guard(Future<ProviderResult> result) =>
+      // ignore(): an error may arrive before its section is on screen.
+      result.timeout(const Duration(seconds: 20))..ignore();
+}

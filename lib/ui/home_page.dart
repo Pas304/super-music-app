@@ -1,0 +1,630 @@
+import 'dart:math';
+import 'dart:ui';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../core/app_controller.dart';
+import '../core/models.dart';
+import '../core/radio.dart';
+import '../providers/music_provider.dart';
+import 'collection_view.dart';
+import 'import_dialog.dart';
+import 'search_page.dart';
+import 'track_list.dart';
+
+const _cover = coverSize;
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  int? _sourcesVersion;
+  late Future<List<Collection>> _albums;
+  late Future<List<Track>> _trending;
+  ({String title, Widget cover, Future<List<Track>> tracks})? _open;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final app = AppScope.of(context);
+    if (app.sourcesVersion == _sourcesVersion) return;
+    _sourcesVersion = app.sourcesVersion;
+    _albums = topAlbums(app.providers);
+    _trending = popular(app.providers);
+  }
+
+  void _show(String title, Widget cover, Future<List<Track>> tracks) =>
+      setState(() => _open = (title: title, cover: cover, tracks: tracks));
+
+  Future<List<Track>> _mixTracks(AppController app, Mix mix) =>
+      loadMix(app.providers, mix, allows: app.recommends);
+
+  Future<void> _play(Future<List<Track>> loading) async {
+    final app = AppScope.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final tracks = await loading;
+      if (tracks.isEmpty) {
+        throw const ProviderException('nothing playable here');
+      }
+      await app.player.playTracks(tracks);
+    } catch (error) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not play it: ${describeError(error)}')),
+      );
+    }
+  }
+
+  Future<List<Track>> _albumTracks(AppController app, Collection album) =>
+      (app.providers[album.providerId] as CollectionProvider)
+          .tracksIn(album)
+          .timeout(const Duration(seconds: 20));
+
+  @override
+  Widget build(BuildContext context) {
+    if (_open case final open?) {
+      return OpenedTracks(
+        title: open.title,
+        cover: open.cover,
+        tracks: open.tracks,
+        backLabel: 'Home',
+        onBack: () => setState(() => _open = null),
+      );
+    }
+    final app = AppScope.of(context);
+    Widget songCard(List<Track> tracks, int i) => _Card(
+      art: Artwork(track: tracks[i], size: _cover),
+      title: tracks[i].title,
+      subtitle: tracks[i].artist,
+      onOpen: () => app.player.playTracks(tracks, index: i),
+      onPlay: () => app.player.playTracks(tracks, index: i),
+      onAdd: () => addToPlaylist(context, () => [tracks[i]]),
+    );
+    return ListView(
+      padding: listPadding(context, vertical: 16),
+      children: [
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8),
+          child: _WaveCard(),
+        ),
+        _Row('Your daily mixes', [
+          for (final mix in app.mixes)
+            _Card(
+              art: _MixCover(mix),
+              title: 'Mix ${mix.number}',
+              subtitle: mix.label,
+              onOpen: () => _show(
+                'Mix ${mix.number}',
+                _MixCover(mix),
+                _mixTracks(app, mix),
+              ),
+              onPlay: () => _play(_mixTracks(app, mix)),
+              onAdd: () => addToPlaylist(context, () => _mixTracks(app, mix)),
+            ),
+        ]),
+        if (app.recent.isNotEmpty || app.playlists.isNotEmpty)
+          _Row('Jump back in', [
+            for (final i in Iterable<int>.generate(app.recent.length))
+              songCard(app.recent, i),
+            for (final playlist in app.playlists)
+              _Card(
+                art: PlaylistCover(playlist.art, size: _cover),
+                title: playlist.name,
+                subtitle: 'Playlist',
+                onOpen: () => _show(
+                  playlist.name,
+                  PlaylistCover(playlist.art, size: _cover),
+                  app.db.playlistTracks(playlist.id),
+                ),
+                onPlay: () => _play(app.db.playlistTracks(playlist.id)),
+              ),
+          ]),
+        _loading(
+          'Top albums',
+          _albums,
+          (albums, i) => _Card(
+            art: PlaylistCover(albums[i].art, size: _cover),
+            title: albums[i].title,
+            subtitle: albums[i].artist,
+            onOpen: () => _show(
+              albums[i].title,
+              PlaylistCover(albums[i].art, size: _cover),
+              _albumTracks(app, albums[i]),
+            ),
+            onPlay: () => _play(_albumTracks(app, albums[i])),
+            onAdd: () =>
+                addToPlaylist(context, () => _albumTracks(app, albums[i])),
+          ),
+        ),
+        _loading('Trending', _trending, songCard),
+      ],
+    );
+  }
+
+  Widget _loading<T>(
+    String title,
+    Future<List<T>> items,
+    Widget Function(List<T> items, int index) card,
+  ) => FutureBuilder(
+    future: items,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return _Row(title, const [], message: 'Loading…');
+      }
+      final items = snapshot.data;
+      if (items == null) {
+        return _Row(
+          title,
+          const [],
+          message: 'Unavailable: ${describeError(snapshot.error)}',
+        );
+      }
+      if (items.isEmpty) return const SizedBox.shrink();
+      return _Row(title, [
+        for (var i = 0; i < items.length; i++) card(items, i),
+      ]);
+    },
+  );
+}
+
+/// A heading over cards that scroll sideways, by drag, trackpad or arrows.
+class _Row extends StatefulWidget {
+  const _Row(this.title, this.cards, {this.message});
+
+  final String title;
+  final List<Widget> cards;
+  final String? message;
+
+  @override
+  State<_Row> createState() => _RowState();
+}
+
+class _RowState extends State<_Row> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _move(int direction) => _scroll.animateTo(
+    (_scroll.offset + direction * _scroll.position.viewportDimension * 0.8)
+        .clamp(0, _scroll.position.maxScrollExtent),
+    duration: const Duration(milliseconds: 300),
+    curve: Curves.easeOut,
+  );
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 24, 8, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                widget.title,
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+            ),
+            if (widget.cards.isNotEmpty) ...[
+              IconButton(
+                tooltip: 'Back',
+                icon: const Icon(Icons.chevron_left),
+                onPressed: () => _move(-1),
+              ),
+              IconButton(
+                tooltip: 'More',
+                icon: const Icon(Icons.chevron_right),
+                onPressed: () => _move(1),
+              ),
+            ],
+          ],
+        ),
+      ),
+      if (widget.message case final message?)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(message),
+        )
+      else
+        SizedBox(
+          height: _cover + 24 + MediaQuery.textScalerOf(context).scale(44),
+          child: ScrollConfiguration(
+            // By default a mouse cannot drag a list.
+            behavior: ScrollConfiguration.of(context)
+                .copyWith(dragDevices: PointerDeviceKind.values.toSet()),
+            child: ListView.builder(
+              controller: _scroll,
+              scrollDirection: Axis.horizontal,
+              itemCount: widget.cards.length,
+              itemBuilder: (_, i) => widget.cards[i],
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+class _Card extends StatefulWidget {
+  const _Card({
+    required this.art,
+    required this.title,
+    required this.subtitle,
+    required this.onOpen,
+    required this.onPlay,
+    this.onAdd,
+  });
+
+  final Widget art;
+  final String title;
+  final String subtitle;
+  final VoidCallback onOpen;
+  final VoidCallback onPlay;
+  final VoidCallback? onAdd;
+
+  @override
+  State<_Card> createState() => _CardState();
+}
+
+class _CardState extends State<_Card> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final touch = theme.platform == TargetPlatform.iOS;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (focused) => setState(() => _focused = focused),
+        child: InkWell(
+          onTap: widget.onOpen,
+          borderRadius: BorderRadius.circular(
+            AppScope.of(context).theme.radius,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: SizedBox(
+              width: _cover,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Stack(
+                    children: [
+                      SizedBox.square(dimension: _cover, child: widget.art),
+                      Positioned(
+                        right: 4,
+                        bottom: 4,
+                        child: AnimatedOpacity(
+                          opacity: touch || _hovered || _focused ? 1 : 0,
+                          duration: const Duration(milliseconds: 150),
+                          child: Row(
+                            children: [
+                              if (widget.onAdd case final add?)
+                                IconButton.filledTonal(
+                                  tooltip: 'Add ${widget.title} to a playlist',
+                                  icon: const Icon(Icons.playlist_add),
+                                  onPressed: add,
+                                ),
+                              IconButton.filled(
+                                tooltip: 'Play ${widget.title}',
+                                icon: const Icon(Icons.play_arrow),
+                                onPressed: widget.onPlay,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  Text(
+                    widget.subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A gradient with a halftone wave of dots, different for every mix.
+class _MixCover extends StatelessWidget {
+  const _MixCover(this.mix);
+
+  final Mix mix;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(
+      AppScope.of(context).theme.radius.clamp(0, 40),
+    ),
+    child: Stack(
+      children: [
+        Positioned.fill(
+          child: switch (mix.tracks.firstOrNull) {
+            null => CustomPaint(painter: _DotsPainter(mix.number)),
+            final track => Artwork(track: track, size: _cover),
+          },
+        ),
+        if (mix.tracks.isNotEmpty)
+          const Positioned.fill(
+            // Keeps the name readable on a bright cover.
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.center,
+                  colors: [Colors.black87, Colors.transparent],
+                ),
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            'Mix ${mix.number}',
+            textScaler: TextScaler.noScaling,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 26,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _DotsPainter extends CustomPainter {
+  const _DotsPainter(this.seed);
+
+  final int seed;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final hue = 250.0 + seed * 67;
+    Color color(double shift, double lightness) =>
+        HSLColor.fromAHSL(1, (hue + shift) % 360, 0.75, lightness).toColor();
+    final area = Offset.zero & size;
+    canvas.drawRect(
+      area,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [color(0, 0.32), color(50, 0.5)],
+        ).createShader(area),
+    );
+    const count = 14;
+    final step = size.width / count;
+    final dot = Paint()..color = Colors.white.withValues(alpha: 0.75);
+    for (var y = 4; y < count; y++) {
+      for (var x = 0; x < count; x++) {
+        final wave =
+            sin(x * 0.5 + seed * 1.7) + cos(y * 0.6 - x * 0.25 * (seed % 3));
+        final radius = step * 0.45 * ((wave + 2) / 4) * (y / count);
+        canvas.drawCircle(
+          Offset((x + 0.5) * step, (y + 0.5) * step),
+          radius,
+          dot,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DotsPainter old) => old.seed != seed;
+}
+
+/// "My Wave": moves by itself and swells under the pointer.
+class _WaveCard extends StatefulWidget {
+  const _WaveCard();
+
+  @override
+  State<_WaveCard> createState() => _WaveCardState();
+}
+
+class _WaveCardState extends State<_WaveCard>
+    with SingleTickerProviderStateMixin {
+  late final _time = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 12),
+  );
+  final _pointer = ValueNotifier<Offset?>(null);
+  bool _starting = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _time.stop();
+    } else if (!_time.isAnimating) {
+      _time.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _time.dispose();
+    _pointer.dispose();
+    super.dispose();
+  }
+
+  Future<void> _start() async {
+    final app = AppScope.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _starting = true);
+    try {
+      await app.playWave();
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text(describeError(error))));
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final player = app.player;
+    return MouseRegion(
+      onHover: (event) => _pointer.value = event.localPosition,
+      onExit: (_) => _pointer.value = null,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _WavePainter(_time, _pointer, app.theme.primary),
+                ),
+              ),
+            ),
+            Container(
+              constraints: const BoxConstraints(minHeight: 240),
+              padding: const EdgeInsets.all(24),
+              child: DefaultTextStyle.merge(
+                style: const TextStyle(color: Colors.white),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'My Wave',
+                            style: Theme.of(context).textTheme.displaySmall
+                                ?.copyWith(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Endless radio from your playlists, liked songs '
+                            'and similar artists',
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    StreamBuilder(
+                      stream: player.player.playingStream,
+                      builder: (context, _) {
+                        final active = player.isRadio && !_starting;
+                        final playing = active && player.player.playing;
+                        return IconButton.filled(
+                          tooltip: playing ? 'Pause My Wave' : 'Play My Wave',
+                          iconSize: 56,
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.black,
+                          ),
+                          icon: _starting
+                              ? const SizedBox.square(
+                                  dimension: 56,
+                                  child: CircularProgressIndicator(),
+                                )
+                              : Icon(playing ? Icons.pause : Icons.play_arrow),
+                          onPressed: _starting
+                              ? null
+                              : playing
+                              ? player.pause
+                              : active
+                              ? player.play
+                              : _start,
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WavePainter extends CustomPainter {
+  _WavePainter(this.time, this.pointer, this.color)
+    : super(repaint: Listenable.merge([time, pointer]));
+
+  final Animation<double> time;
+  final ValueNotifier<Offset?> pointer;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final base = HSLColor.fromColor(color);
+    // Dark enough for white text whatever the theme's colour is.
+    Color shade(double shift, double lightness) => base
+        .withHue((base.hue + shift) % 360)
+        .withSaturation(max(base.saturation, 0.5))
+        .withLightness(lightness)
+        .toColor();
+    final area = Offset.zero & size;
+    canvas.drawRect(
+      area,
+      Paint()
+        ..shader = LinearGradient(colors: [shade(0, 0.14), shade(70, 0.24)])
+            .createShader(area),
+    );
+    final at = pointer.value;
+    for (var layer = 0; layer < 4; layer++) {
+      // Whole turns per loop, so the animation has no seam.
+      final phase = time.value * 2 * pi * (layer + 1);
+      final path = Path()..moveTo(0, size.height);
+      for (var x = 0.0; x <= size.width + 8; x += 8) {
+        final near = at == null
+            ? 0.0
+            : exp(-pow((x - at.dx) / 120, 2).toDouble());
+        final swell = 18 + 26 * near;
+        final y =
+            size.height * (0.55 + layer * 0.1) +
+            sin(x / (110 - layer * 14) + phase) * swell -
+            near * 24;
+        path.lineTo(x, y);
+      }
+      path
+        ..lineTo(size.width, size.height)
+        ..close();
+      canvas.drawPath(
+        path,
+        Paint()..color = shade(layer * 28, 0.36).withValues(alpha: 0.4),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WavePainter old) => old.color != color;
+}

@@ -1,0 +1,584 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:http/http.dart' as http;
+
+import '../core/models.dart';
+import 'music_provider.dart';
+
+class ImportedPlaylist {
+  const ImportedPlaylist(
+    this.name,
+    this.songs, {
+    this.art,
+    this.spotifyIds = const [],
+    this.total,
+  });
+
+  final String name;
+  final List<ImportedSong> songs;
+  final String? art;
+
+  /// Lines up with [songs] when they came from a Spotify link.
+  final List<String> spotifyIds;
+
+  /// How many songs Spotify says it has, if that is more than it listed.
+  final int? total;
+
+  bool get isPartial => total != null && songs.length < total!;
+}
+
+/// Spotify's embed page lists no more than this.
+const _spotifyPageLimit = 100;
+
+/// Reads a public playlist or album from the page Spotify offers for embedding,
+/// which needs no account.
+Future<ImportedPlaylist> fetchSpotify(
+  String link, {
+  http.Client? client,
+}) async {
+  final match = RegExp(
+    r'spotify(?:\.com/|:)(?:\S*[/:])?(playlist|album)[/:]([A-Za-z0-9]{22})\b',
+  ).firstMatch(link);
+  if (match == null) {
+    throw const FormatException(
+      'Paste a link like https://open.spotify.com/playlist/…',
+    );
+  }
+  final path = '${match[1]}/${match[2]}';
+  if (await _spotifyEntity(path, client)
+      case {'name': final String name, 'trackList': final List<dynamic> rows} &&
+          final Map<String, dynamic> entity) {
+    final songs = <String, ImportedSong>{};
+    for (final (i, row) in rows.cast<Map<String, dynamic>>().indexed) {
+      if (row['entityType'] == 'episode') continue;
+      final song = _song(
+        row['title'],
+        row['subtitle'],
+        Duration(milliseconds: (row['duration'] as num?)?.round() ?? 0),
+      );
+      if (song != null) songs['${row['uri'] ?? i}'.split(':').last] = song;
+    }
+    return ImportedPlaylist(
+      name,
+      songs.values.toList(),
+      spotifyIds: songs.keys.toList(),
+      total: rows.length < _spotifyPageLimit
+          ? null
+          : await _spotifyCount(path, client),
+      art: switch (entity['coverArt']) {
+        {'sources': [{'url': final String url}, ...]} => url,
+        _ => null,
+      },
+    );
+  }
+  throw const ProviderException(
+    'Spotify did not show this playlist. Check that it is public',
+  );
+}
+
+Future<String> _spotifyPage(String path, http.Client? client) async {
+  final uri = Uri.https('open.spotify.com', '/$path');
+  final headers = {'User-Agent': userAgent};
+  final response =
+      await (client?.get(uri, headers: headers) ??
+              http.get(uri, headers: headers))
+          .timeout(const Duration(seconds: 20));
+  if (response.statusCode != 200) {
+    throw ProviderException('Spotify returned ${response.statusCode}');
+  }
+  return utf8.decode(response.bodyBytes);
+}
+
+/// What an embed page is about; null if Spotify does not show it publicly.
+Future<Map<String, dynamic>?> _spotifyEntity(
+  String path,
+  http.Client? client,
+) async {
+  final data = RegExp(
+    r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>',
+    dotAll: true,
+  ).firstMatch(await _spotifyPage('embed/$path', client))?[1];
+  if (data == null) {
+    throw const ProviderException(
+      'Spotify changed its page; use a file instead',
+    );
+  }
+  return switch (jsonDecode(data)) {
+    {
+      'props': {
+        'pageProps': {
+          'state': {'data': {'entity': final Map<String, dynamic> entity}},
+        },
+      },
+    } =>
+      entity,
+    _ => null,
+  };
+}
+
+/// The number of songs, which only the full page gives.
+Future<int?> _spotifyCount(String path, http.Client? client) async {
+  try {
+    final count = RegExp(r'music:song_count"\s+content="(\d+)"')
+        .firstMatch(await _spotifyPage(path, client))?[1];
+    return count == null ? null : int.parse(count);
+  } catch (_) {
+    return null; // Only used to tell the user that songs are missing.
+  }
+}
+
+/// Adds the songs behind [copied] Spotify song links to [playlist]. This is how
+/// songs past the page limit get in: Spotify's app copies one link per song,
+/// and every song has its own public page.
+Future<ImportedPlaylist> addSpotifySongs(
+  ImportedPlaylist playlist,
+  String copied, {
+  http.Client? client,
+  void Function(int done, int total)? onProgress,
+  bool Function()? cancelled,
+  Duration retryDelay = const Duration(seconds: 3),
+}) async {
+  final known = playlist.spotifyIds.toSet();
+  final ids = {
+    for (final m in RegExp(r'track[/:]([A-Za-z0-9]{22})').allMatches(copied))
+      m[1]!,
+  }.difference(known).toList();
+  if (ids.isEmpty) {
+    throw const FormatException(
+      'No new song links were copied. Follow the steps and try again',
+    );
+  }
+  final songs = List<ImportedSong?>.filled(ids.length, null);
+  var next = 0;
+  var done = 0;
+  Future<void> work() async {
+    while (next < ids.length && !(cancelled?.call() ?? false)) {
+      final index = next++;
+      Map<String, dynamic>? entity;
+      for (var attempt = 0; ; attempt++) {
+        try {
+          entity = await _spotifyEntity('track/${ids[index]}', client);
+          break;
+        } catch (_) {
+          if (attempt == 2) {
+            next = ids.length; // The others need not go on.
+            rethrow;
+          }
+          await Future<void>.delayed(retryDelay * (attempt + 1));
+        }
+      }
+      if (entity case {'title': final title, 'artists': final List artists}) {
+        songs[index] = _jsonSong({
+          'title': title,
+          'artists': artists,
+          'duration_ms': entity['duration'],
+        });
+      }
+      onProgress?.call(++done, ids.length);
+    }
+  }
+
+  await Future.wait([for (var i = 0; i < 4; i++) work()]);
+  return ImportedPlaylist(
+    playlist.name,
+    [...playlist.songs, ...songs.nonNulls],
+    spotifyIds: [
+      ...playlist.spotifyIds,
+      for (final (i, id) in ids.indexed)
+        if (songs[i] != null) id,
+    ],
+    art: playlist.art,
+    total: playlist.total,
+  );
+}
+
+/// Reads CSV (Exportify), JSON (Spotify's data export or a plain list) and M3U.
+/// Spotify's data export holds several playlists in one file.
+List<ImportedPlaylist> parsePlaylistFile(String fileName, List<int> bytes) {
+  String text;
+  try {
+    text = utf8.decode(bytes);
+  } on FormatException {
+    text = latin1.decode(bytes); // Older M3U files.
+  }
+  text = text.replaceFirst('\uFEFF', '');
+  final dot = fileName.lastIndexOf('.');
+  final name = (dot > 0 ? fileName.substring(0, dot) : fileName).replaceAll(
+    '_',
+    ' ',
+  );
+  final playlists = switch (fileName.substring(dot + 1).toLowerCase()) {
+    'csv' => [ImportedPlaylist(name, _parseCsv(text))],
+    'json' => _parseJson(name, jsonDecode(text)),
+    _ => [ImportedPlaylist(name, _parseM3u(text))],
+  }.where((p) => p.songs.isNotEmpty).toList();
+  if (playlists.isEmpty) throw const FormatException('No songs found in it');
+  return playlists;
+}
+
+ImportedSong? _song(Object? title, Object? artist, [Duration? duration]) {
+  String clean(Object? text) =>
+      '${text ?? ''}'.replaceAll('\u00A0', ' ').trim();
+  if (clean(title).isEmpty) return null;
+  return (
+    title: clean(title),
+    artist: clean(artist),
+    duration: duration == null || duration <= Duration.zero ? null : duration,
+  );
+}
+
+List<ImportedSong> _parseCsv(String text) {
+  final rows = csvRows(text);
+  if (rows.isEmpty) return const [];
+  final header = [for (final cell in rows.first) cell.trim().toLowerCase()];
+  int column(List<String> names) => names
+      .map(header.indexOf)
+      .firstWhere((index) => index >= 0, orElse: () => -1);
+  final title = column(['track name', 'title', 'track', 'song', 'name']);
+  final artist = column([
+    'artist name(s)',
+    'artist name',
+    'artist names',
+    'artist',
+    'artists',
+  ]);
+  final length = column(['duration (ms)', 'track duration (ms)']);
+  if (title < 0 || artist < 0) {
+    throw const FormatException(
+      'It needs a header row with "Track Name" and "Artist Name(s)"',
+    );
+  }
+  return [
+    for (final row in rows.skip(1))
+      if (row.length > max(title, artist))
+        _song(
+          row[title],
+          row[artist],
+          length >= 0 && length < row.length
+              ? Duration(milliseconds: int.tryParse(row[length]) ?? 0)
+              : null,
+        ),
+  ].nonNulls.toList();
+}
+
+/// Quoted cells may hold commas, line breaks and doubled quotes.
+List<List<String>> csvRows(String text) {
+  final rows = <List<String>>[];
+  var row = <String>[];
+  final cell = RegExp(
+    r'(?:"((?:[^"]|"")*)"|([^",\r\n][^,\r\n]*)?)(,|\r?\n|\r|$)',
+  );
+  for (var at = 0; at < text.length;) {
+    final match = cell.matchAsPrefix(text, at);
+    if (match == null) throw const FormatException('A quote is not closed');
+    row.add(match[1]?.replaceAll('""', '"') ?? match[2] ?? '');
+    if (match[3] != ',') {
+      rows.add(row);
+      row = [];
+    }
+    at = match.end;
+  }
+  if (row.isNotEmpty) rows.add(row);
+  return rows;
+}
+
+List<ImportedPlaylist> _parseJson(String name, Object? json) => switch (json) {
+  {'playlists': final List<dynamic> playlists} => [
+    for (final playlist in playlists) ..._parseJson(name, playlist),
+  ],
+  final List<dynamic> rows => [
+    ImportedPlaylist(name, rows.map(_jsonSong).nonNulls.toList()),
+  ],
+  final Map<String, dynamic> map => [
+    if (map['items'] ?? map['tracks'] ?? map['songs']
+        case final List<dynamic> rows)
+      ImportedPlaylist(
+        '${map['name'] ?? map['title'] ?? name}',
+        rows.map(_jsonSong).nonNulls.toList(),
+      ),
+  ],
+  _ => const [],
+};
+
+ImportedSong? _jsonSong(Object? row) {
+  if (row is! Map) return null;
+  if (row['track'] case final Map<dynamic, dynamic> track) {
+    return _jsonSong(track);
+  }
+  final artist = row['artistName'] ?? row['artist'] ?? row['artists'];
+  final length = row['duration_ms'];
+  return _song(
+    row['trackName'] ?? row['title'] ?? row['name'],
+    artist is List
+        ? artist.map((a) => a is Map ? a['name'] : a).join(', ')
+        : artist,
+    length is num ? Duration(milliseconds: length.round()) : null,
+  );
+}
+
+List<ImportedSong> _parseM3u(String text) {
+  ImportedSong? song(String label, [int seconds = 0]) {
+    final dash = label.indexOf(' - ');
+    return _song(
+      dash > 0 ? label.substring(dash + 3) : label,
+      dash > 0 ? label.substring(0, dash) : '',
+      Duration(seconds: seconds),
+    );
+  }
+
+  final info = RegExp(r'^#EXTINF:\s*(-?\d+)[^,]*,(.*)$');
+  final songs = <ImportedSong?>[];
+  ImportedSong? described;
+  for (final line in const LineSplitter().convert(text).map((l) => l.trim())) {
+    if (info.firstMatch(line) case final match?) {
+      described = song(match[2]!, int.parse(match[1]!));
+    } else if (line.isNotEmpty && !line.startsWith('#')) {
+      final file = line.split(RegExp(r'[/\\]')).last;
+      songs.add(described ?? song(file.replaceFirst(RegExp(r'\.\w+$'), '')));
+      described = null;
+    }
+  }
+  return songs.nonNulls.toList();
+}
+
+/// Finds each song on the enabled sources. The result lines up with [songs];
+/// null means no source has it. Calls [onProgress] after every song, and stops
+/// early once [cancelled] returns true. [unsure] receives the songs that were
+/// not found while a source was failing.
+Future<List<Track?>> matchSongs(
+  ProviderRegistry providers,
+  List<ImportedSong> songs, {
+  required void Function(int done, ImportedSong song) onProgress,
+  required bool Function() cancelled,
+  Duration retryDelay = const Duration(seconds: 2),
+  Set<int>? unsure,
+}) async {
+  final found = List<Track?>.filled(songs.length, null);
+  final failures = <MusicProvider, int>{};
+  // Songs not found while a source was failing: they get a second try.
+  final uncertain = <int>{};
+  var queue = [for (var i = 0; i < songs.length; i++) i];
+  var secondTry = false;
+  var next = 0;
+  var done = 0;
+
+  Future<List<Track>> search(
+    MusicProvider provider,
+    ImportedSong song,
+    bool broad,
+  ) async {
+    final query = provider.id == 'local'
+        // Files are searched one field at a time, so use a single word.
+        ? _longestWord(song.title)
+        : broad
+        ? '${song.title} ${song.artist}'.trim()
+        : '${firstArtist(song.artist)} ${coreTitle(song.title)}'.trim();
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final tracks = await provider
+            .search(query)
+            .timeout(const Duration(seconds: 30));
+        failures[provider] = 0;
+        return tracks;
+      } catch (_) {
+        if (attempt == 0 && !cancelled()) {
+          await Future<void>.delayed(retryDelay);
+          continue;
+        }
+        failures.update(provider, (n) => n + 1, ifAbsent: () => 1);
+        return const [];
+      }
+    }
+  }
+
+  Future<void> work() async {
+    while (next < queue.length && !cancelled()) {
+      final index = queue[next++];
+      final song = songs[index];
+      (Track, int)? best;
+      for (final broad in [false, true]) {
+        for (final provider in providers.enabled) {
+          // A source that keeps failing would only slow the rest down.
+          if ((failures[provider] ?? 0) >= 3) {
+            uncertain.add(index);
+            continue;
+          }
+          for (final track in await search(provider, song, broad)) {
+            final score = broad
+                ? broadScore(song, track)
+                : matchScore(song, track);
+            if (score != null && (best == null || score < best.$2)) {
+              best = (track, score);
+            }
+          }
+          if ((failures[provider] ?? 0) > 0) uncertain.add(index);
+          if (best != null && best.$2 <= 5) break;
+        }
+        if (best != null || cancelled()) break;
+      }
+      found[index] = best == null ? null : asImported(song, best.$1);
+      if (found[index] != null || secondTry || !uncertain.contains(index)) {
+        onProgress(++done, song);
+      }
+    }
+  }
+
+  // A few at a time: free servers refuse bursts.
+  await Future.wait([for (var i = 0; i < 3; i++) work()]);
+  queue = [
+    for (final i in uncertain)
+      if (found[i] == null) i,
+  ];
+  if (queue.isNotEmpty && !cancelled()) {
+    await Future<void>.delayed(retryDelay * 5);
+    failures.clear();
+    uncertain.clear();
+    secondTry = true;
+    next = 0;
+    await Future.wait([for (var i = 0; i < 3; i++) work()]);
+  }
+  unsure?.addAll(uncertain.where((i) => found[i] == null));
+  return found;
+}
+
+/// The playlist's own wording is cleaner than an upload's title.
+Track asImported(ImportedSong song, Track track) => track.providerId == 'local'
+    ? track
+    : Track(
+        id: track.id,
+        providerId: track.providerId,
+        title: song.title,
+        artist: song.artist.isEmpty ? track.artist : song.artist,
+        album: track.album,
+        duration: track.duration,
+        uri: track.uri,
+        art: track.art,
+      );
+
+const _versions = {
+  'live', 'cover', 'covers', 'remix', 'karaoke', 'instrumental', 'acoustic', //
+  'sped', 'slowed', 'reverb', 'nightcore', '8d', 'reaction', 'tutorial',
+  'tribute', 'mashup', 'react', 'reacts', 'reacting',
+  'lesson',
+  'lessons',
+  'interview',
+  'trailer',
+  'acapella',
+  'parody',
+  'demo',
+  'loop',
+  'hour',
+};
+
+/// Marks someone else's version, but only in an upload's title: a playlist may
+/// ask for a "Radio Edit" that the upload does not mention.
+const _remakes = {
+  'bootleg', 'flip', 'edit', 'rmx', 'vip', 'remake', 'refix', 'rework', //
+  'dub', 'mix', 'unreleased', 'snippet', 'preview', 'dj',
+};
+
+const _filler = {
+  'official', 'video', 'audio', 'music', 'lyric', 'lyrics', 'visualizer', //
+  'hd', 'hq', '4k', 'feat', 'ft', 'featuring', 'with', 'and', 'the', 'explicit',
+  'remaster', 'remastered', 'original', 'version', 'mv', 'prod', 'topic',
+};
+
+/// How far [track] is from [song], in seconds of length plus a penalty for
+/// unexpected words; null if it is a different song or another version of it.
+int? matchScore(ImportedSong song, Track track) {
+  final title = _words(coreTitle(song.title));
+  final artist = _words(firstArtist(song.artist));
+  final wanted = {..._words(song.title), ..._words(song.artist)};
+  final foundTitle = _words(track.title);
+  final found = {...foundTitle, ..._words(track.artist)};
+  if (title.isEmpty || !found.containsAll(title)) return null;
+  if (!found.containsAll(artist)) return null;
+  if (_otherVersion(song, track)) return null;
+  final extra = foundTitle.difference(wanted);
+  var off = 5;
+  if ((song.duration, track.duration) case (final a?, final b?)) {
+    off = (a - b).inSeconds.abs();
+    // These are full of edits, so there only the album's length will do.
+    const uploads = {'soundcloud', 'audius'};
+    if (off > (uploads.contains(track.providerId) ? 5 : 20)) return null;
+  }
+  return off + 3 * extra.difference(_filler).length;
+}
+
+/// Whether [track] is a plain song: no cover, live take, reaction or the like.
+bool isPlainVersion(Track track) =>
+    _words(track.title).intersection({..._versions, ..._remakes}).isEmpty;
+
+/// A live take for a studio song, or the original for a remix.
+bool _otherVersion(ImportedSong song, Track track) {
+  final wanted = {..._words(song.title), ..._words(song.artist)};
+  final foundTitle = _words(track.title);
+  return foundTitle
+          .difference(wanted)
+          .any((w) => _versions.contains(w) || _remakes.contains(w)) ||
+      _words(song.title)
+          .intersection(_versions)
+          .difference({...foundTitle, ..._words(track.artist)})
+          .isNotEmpty;
+}
+
+/// Like [matchScore] for titles that are worded differently: half of the title
+/// and any one of the artists will do, but then the length has to agree.
+int? broadScore(ImportedSong song, Track track) {
+  if ((song.duration, track.duration) case (final a?, final b?)) {
+    final off = (a - b).inSeconds.abs();
+    if (off > 5 || _otherVersion(song, track)) return null;
+    final found = {..._words(track.title), ..._words(track.artist)};
+    // Joined, so that "AdeleVEVO" counts as Adele.
+    final text = found.join(' ');
+    final hasArtist = song.artist.split(RegExp('[,;]')).map(_words).any((a) {
+      return a.isNotEmpty && a.every(text.contains);
+    });
+    final title = _words(song.title).difference(_filler);
+    if (!hasArtist || title.intersection(found).length * 2 < title.length) {
+      return null;
+    }
+    return title.isEmpty ? null : off;
+  }
+  return null;
+}
+
+/// The name without "(feat. …)", "[From …]" or "- Remastered 2011".
+String coreTitle(String title) {
+  final core = title
+      .replaceAll(RegExp(r'\s*[(\[][^)\]]*[)\]]'), '')
+      .replaceFirst(RegExp(r'\s+-\s+.*$'), '')
+      .trim();
+  return core.isEmpty ? title : core;
+}
+
+String firstArtist(String artists) =>
+    artists.split(RegExp('[,;]')).first.trim();
+
+String _longestWord(String title) => RegExp(r'[\p{L}\p{N}]+', unicode: true)
+    .allMatches(coreTitle(title))
+    .map((m) => m[0]!)
+    .fold(title, (best, w) {
+      return best == title || w.length > best.length ? w : best;
+    });
+
+const _accented = 'àáâãäåçèéêëìíîïñòóôõöøùúûüýÿšžčćğışřěůńłśźżąę';
+const _plain = 'aaaaaaceeeeiiiinoooooouuuuyyszccgisreunlszzae';
+
+Set<String> _words(String text) {
+  final folded = text
+      .toLowerCase()
+      .replaceAll(RegExp("['’‘`]"), '')
+      .split('')
+      .map((c) {
+        final i = _accented.indexOf(c);
+        return i < 0 ? c : _plain[i];
+      })
+      .join();
+  return {
+    for (final m in RegExp(r'[\p{L}\p{N}]+', unicode: true).allMatches(folded))
+      m[0]!,
+  };
+}

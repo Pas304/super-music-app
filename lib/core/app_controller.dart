@@ -1,0 +1,394 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../audio/equalizer.dart';
+import '../audio/player_handler.dart';
+import '../lyrics/lyrics.dart';
+import '../providers/cover_art.dart';
+import '../providers/local_provider.dart';
+import '../providers/music_provider.dart';
+import '../providers/playlist_import.dart';
+import '../theme/app_theme.dart';
+import 'database.dart';
+import 'models.dart';
+import 'radio.dart';
+
+/// App-wide state that widgets rebuild on. Playback position and the like come
+/// straight from the player's streams instead.
+class AppController extends ChangeNotifier {
+  AppController({
+    required this.db,
+    required this.providers,
+    required this.local,
+    required this.player,
+    required this.lyrics,
+    required this.covers,
+    required List<AppTheme> builtInThemes,
+  }) : _builtInThemes = builtInThemes,
+       theme = builtInThemes.first {
+    player.cached.listen((track) {
+      refreshLibrary();
+      // Saves the lyrics too, so an offline song has them.
+      if (track != null) lyrics.forTrack(track).ignore();
+    });
+    player.trackStream.listen((track) async {
+      if (track == null) return;
+      await db.recordPlay(track);
+      recent = await db.recentTracks();
+      notifyListeners();
+    });
+  }
+
+  final MusicDatabase db;
+  final ProviderRegistry providers;
+  final LocalProvider local;
+  final PlayerHandler player;
+  final LyricsService lyrics;
+  final CoverArt covers;
+  final List<AppTheme> _builtInThemes;
+
+  List<Track> library = const [];
+  List<Playlist> playlists = const [];
+  List<AppTheme> themes = const [];
+  List<Track> recent = const [];
+  List<Track> _taste = const [];
+  List<Mix> mixes = const [];
+  Set<String> likedIds = const {};
+
+  /// By [songKey], so that other uploads of the song count too.
+  final blockedSongs = <String>{};
+
+  /// Names in lower case.
+  final blockedArtists = <String>{};
+  AppTheme theme;
+  List<double> eqGains = eqPresets['Flat']!;
+  int cacheLimit = PlayerHandler.defaultCacheLimit;
+  int cacheUsed = 0;
+
+  /// Goes up when sources change, so open searches know to run again.
+  int sourcesVersion = 0;
+  Set<String> _libraryIds = const {};
+
+  static const youTube = 'invidious_piped';
+
+  /// How far [leaveYouTube] is; null when it is not running.
+  ({int done, int total})? migration;
+
+  int get youTubeSongs => _taste.where((t) => t.providerId == youTube).length;
+
+  bool isOffline(Track track) => _libraryIds.contains(track.id);
+
+  Future<void> load() async {
+    cacheLimit =
+        int.tryParse(await db.setting('cache_limit') ?? '') ?? cacheLimit;
+    await player.setCacheLimit(cacheLimit);
+    final disabled = await db.setting('disabled_sources');
+    providers.disabled.addAll(
+      disabled == null
+          ? const [youTube]
+          : (jsonDecode(disabled) as List).cast<String>(),
+    );
+    _applyDataSaver(await db.setting('data_saver') == 'true');
+    for (final provider in providers.all) {
+      if (provider case final ConfigurableProvider source) {
+        source.config = await db.setting('config_${provider.id}') ?? '';
+      }
+    }
+    await covers.load();
+    for (final (setting, blocked) in [
+      ('blocked_songs', blockedSongs),
+      ('blocked_artists', blockedArtists),
+    ]) {
+      if (await db.setting(setting) case final String saved) {
+        blocked.addAll((jsonDecode(saved) as List).cast<String>());
+      }
+    }
+    recent = await db.recentTracks();
+    await refreshLibrary();
+    await refreshPlaylists();
+    await _refreshThemes();
+    final themeName = await db.setting('theme');
+    theme = themes.where((t) => t.name == themeName).firstOrNull ?? theme;
+    if (await db.setting('eq') case final String saved) {
+      eqGains = (jsonDecode(saved) as List)
+          .cast<num>()
+          .map((g) => g.toDouble())
+          .toList();
+      await player.setEqualizer(eqGains);
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshLibrary() async {
+    library = await db.library();
+    _libraryIds = {for (final track in library) track.id};
+    cacheUsed = (await db.cachedTracks()).fold(0, (sum, e) => sum + e.bytes);
+    await _refreshTaste();
+  }
+
+  Future<void> _refreshTaste() async {
+    _taste = await db.tasteTracks();
+    likedIds = {for (final track in await db.likedTracks()) track.id};
+    mixes = dailyMixes(_taste.where(recommends).toList(), DateTime.now());
+    notifyListeners();
+  }
+
+  Future<void> toggleLike(Track track) async {
+    await db.setLiked(track, !likedIds.contains(track.id));
+    await _refreshTaste();
+  }
+
+  /// Starts "My Wave". Throws a [ProviderException] if there is nothing to play.
+  Future<void> playWave() async {
+    final wave = Wave(
+      providers,
+      taste: _taste,
+      likedIds: likedIds,
+      allows: recommends,
+    );
+    await player.playTracks(await wave.next(), more: wave.next);
+  }
+
+  /// Plays [seed] and then, without end, songs like it.
+  Future<void> startStation(Track seed) async {
+    final station = Wave(
+      providers,
+      taste: [seed],
+      likedIds: const {},
+      allows: (track) => track.id == seed.id || recommends(track),
+    );
+    await player.playTracks(await station.next(), more: station.next);
+  }
+
+  /// Whether mixes, My Wave and stations may pick [track].
+  bool recommends(Track track) =>
+      !blockedSongs.contains(songKey(track)) &&
+      !track.artist
+          .split(RegExp('[,;]'))
+          .any((name) => blockedArtists.contains(name.trim().toLowerCase()));
+
+  Future<void> toggleBlockedSong(Track track) =>
+      _toggleBlocked('blocked_songs', blockedSongs, songKey(track));
+
+  Future<void> toggleBlockedArtist(Track track) => _toggleBlocked(
+    'blocked_artists',
+    blockedArtists,
+    firstArtist(track.artist).toLowerCase(),
+  );
+
+  Future<void> _toggleBlocked(
+    String setting,
+    Set<String> blocked,
+    String key,
+  ) async {
+    if (!blocked.remove(key)) blocked.add(key);
+    await db.saveSetting(setting, jsonEncode(blocked.toList()));
+    await _refreshTaste();
+    await player.dropFromRadio((track) => !recommends(track));
+  }
+
+  Future<void> refreshPlaylists() async {
+    playlists = await db.playlists();
+    await _refreshTaste();
+  }
+
+  Future<int> scan(String directory) async {
+    final count = await local.scan(directory);
+    await refreshLibrary();
+    return count;
+  }
+
+  Future<void> setCacheLimit(int bytes) async {
+    cacheLimit = bytes;
+    notifyListeners();
+    await db.saveSetting('cache_limit', '$bytes');
+    await player.setCacheLimit(bytes);
+  }
+
+  bool get dataSaver => player.dataSaver;
+
+  Future<void> setDataSaver(bool on) async {
+    _applyDataSaver(on);
+    notifyListeners();
+    await db.saveSetting('data_saver', '$on');
+  }
+
+  void _applyDataSaver(bool on) {
+    player.dataSaver = on;
+    for (final provider in providers.all) {
+      if (provider case final BandwidthProvider source) source.dataSaver = on;
+    }
+  }
+
+  /// Moves saved songs from YouTube to the other enabled sources. A song that
+  /// none of them has stays as it is, and is only looked for once unless [again].
+  /// Returns how many were moved.
+  Future<int> leaveYouTube({
+    bool again = false,
+    Duration retryDelay = const Duration(seconds: 2),
+  }) async {
+    if (migration != null) return 0;
+    final sources = ProviderRegistry();
+    providers.enabled
+        .where((source) => source.id != youTube)
+        .forEach(sources.register);
+    final tried = {
+      if (await db.setting('youtube_kept') case final String saved)
+        ...(jsonDecode(saved) as List).cast<String>(),
+    };
+    final songs = [
+      for (final track in await db.tasteTracks())
+        if (track.providerId == youTube && (again || !tried.contains(track.id)))
+          track,
+    ];
+    var moved = 0;
+    try {
+      // In batches, so that closing the app loses little.
+      for (var start = 0; start < songs.length; start += 12) {
+        migration = (done: start, total: songs.length);
+        notifyListeners();
+        final batch = songs.skip(start).take(12).toList();
+        // An upload's length includes intros; the album's is the right one.
+        final releases = await Future.wait([
+          for (final track in batch)
+            covers
+                .find((
+                  title: track.title,
+                  artist: track.artist,
+                  duration: track.duration,
+                ))
+                .then<Release?>((r) => r, onError: (_) => null),
+        ]);
+        final unsure = <int>{};
+        final found = await matchSongs(
+          sources,
+          [
+            for (final (i, track) in batch.indexed)
+              (
+                title: track.title,
+                artist: track.artist,
+                duration: releases[i]?.duration ?? track.duration,
+              ),
+          ],
+          onProgress: (_, _) {},
+          cancelled: () => false,
+          unsure: unsure,
+          retryDelay: retryDelay,
+        );
+        for (final (i, track) in batch.indexed) {
+          final match = found[i];
+          if (match != null && await db.replaceTrack(track.id, match)) {
+            moved++;
+            if (releases[i] case final release?) {
+              await covers.save(match.id, release);
+            }
+          } else if (!unsure.contains(i)) {
+            tried.add(track.id);
+          }
+        }
+        await db.saveSetting('youtube_kept', jsonEncode(tried.toList()));
+        recent = await db.recentTracks();
+        await refreshLibrary();
+        if (unsure.length == batch.length) break; // Offline.
+      }
+    } finally {
+      migration = null;
+      notifyListeners();
+    }
+    return moved;
+  }
+
+  Future<void> setSourceEnabled(MusicProvider source, bool enabled) async {
+    enabled
+        ? providers.disabled.remove(source.id)
+        : providers.disabled.add(source.id);
+    sourcesVersion++;
+    notifyListeners();
+    await db.saveSetting(
+      'disabled_sources',
+      jsonEncode(providers.disabled.toList()),
+    );
+  }
+
+  /// Throws a [FormatException] if the source rejects [value].
+  Future<void> configureSource(MusicProvider source, String value) async {
+    (source as ConfigurableProvider).config = value;
+    sourcesVersion++;
+    notifyListeners();
+    await db.saveSetting('config_${source.id}', value);
+  }
+
+  Future<void> removeTrack(Track track) async {
+    // An online track only gives up its file; playlists keep streaming it.
+    if (track.providerId != 'local') return player.removeDownload(track);
+    await db.removeTrack(track.id);
+    await refreshLibrary();
+    await refreshPlaylists();
+  }
+
+  /// Updates the UI while a slider moves; [commitEqualizer] applies and saves.
+  void previewEqualizer(List<double> gains) {
+    eqGains = gains;
+    notifyListeners();
+  }
+
+  Future<void> commitEqualizer(List<double> gains) async {
+    previewEqualizer(gains);
+    await player.setEqualizer(gains);
+    await db.saveSetting('eq', jsonEncode(gains));
+  }
+
+  Future<void> selectTheme(AppTheme selected) async {
+    theme = selected;
+    notifyListeners();
+    await db.saveSetting('theme', selected.name);
+  }
+
+  /// Throws a [FormatException] if [source] is not a valid theme.
+  Future<void> importTheme(String source) async {
+    final imported = AppTheme.parse(source);
+    if (_builtInThemes.any((t) => t.name == imported.name)) {
+      throw FormatException(
+        '"${imported.name}" is a built-in theme; rename yours',
+      );
+    }
+    await db.saveTheme(imported.name, source);
+    await _refreshThemes();
+    await selectTheme(imported);
+  }
+
+  Future<void> _refreshThemes() async {
+    themes = [..._builtInThemes];
+    for (final source in (await db.themes()).values) {
+      try {
+        themes.add(AppTheme.parse(source));
+      } on FormatException {
+        // Saved by a version with other variables: leave it stored, don't list it.
+      }
+    }
+  }
+
+  /// Sharp at [pixels] wide. Changes when [covers] notifies.
+  ImageProvider? artOf(Track track, int pixels) => switch (covers.of(track)) {
+    null => null,
+    final art when art.startsWith('http') => NetworkImage(
+      sizedCover(art, pixels),
+    ),
+    final art => FileImage(File(p.join(local.artDir, art))),
+  };
+}
+
+class AppScope extends InheritedNotifier<AppController> {
+  const AppScope({
+    super.key,
+    required AppController controller,
+    required super.child,
+  }) : super(notifier: controller);
+
+  static AppController of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AppScope>()!.notifier!;
+}

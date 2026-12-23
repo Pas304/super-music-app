@@ -1,0 +1,39 @@
+name: super_music_app
+description: "Open-source, offline-capable, ad-free music player."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.4
+
+dependencies:
+  audio_metadata_reader: ^1.8.1
+  audio_service: ^0.18.19
+  audio_session: ^0.2.4
+  crypto: ^3.0.8
+  file_picker: ^13.6.3
+  flutter:
+    sdk: flutter
+  http: ^1.7.0
+  just_audio: ^0.10.6
+  just_audio_media_kit:
+    path: packages/just_audio_media_kit
+  just_audio_platform_interface: ^4.6.0
+  material_ui: ^1.1.0
+  media_kit_libs_ios_audio: ^1.1.4
+  media_kit_libs_windows_audio: ^1.0.9
+  path: ^1.9.1
+  path_provider: ^2.1.7
+  sqflite: ^2.4.8
+  sqflite_common_ffi: ^2.4.8
+  yaml: ^3.1.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - themes/

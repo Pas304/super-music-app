@@ -1,0 +1,15 @@
+{
+  "name": "Terminal",
+  "vars": {
+    "--background": "#0b0f0b",
+    "--surface": "#121a12",
+    "--sidebar": "var(--background)",
+    "--primary": "#ffb000",
+    "--text": "#d8f5d0",
+    "--text-muted": "#86a886",
+    "--radius": "0px",
+    "--sidebar-width": "200px",
+    "--sidebar-position": "right",
+    "--density": "compact"
+  }
+}

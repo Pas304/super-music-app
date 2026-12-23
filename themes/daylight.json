@@ -1,0 +1,12 @@
+{
+  "name": "Daylight",
+  "vars": {
+    "--background": "#ffffff",
+    "--surface": "#f1f3f5",
+    "--sidebar": "var(--surface)",
+    "--primary": "#5b3df5",
+    "--text": "#16181d",
+    "--text-muted": "#5c6370",
+    "--radius": "14px"
+  }
+}
