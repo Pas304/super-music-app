@@ -4,5 +4,8 @@ import 'dart:js_interop';
 @JS('showYouTube')
 external void _show(JSObject host, String videoId, JSFunction onEnd);
 
-void showYouTube(Object host, String videoId, void Function() onEnd) =>
-    _show(host as JSObject, videoId, onEnd.toJS);
+void showYouTube(
+  Object host,
+  String videoId,
+  void Function(bool failed) onEnd,
+) => _show(host as JSObject, videoId, onEnd.toJS);

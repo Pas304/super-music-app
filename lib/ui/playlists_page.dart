@@ -115,7 +115,7 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
                           'Songs not found yet: ${open.missingCount}',
                         if (youTube > 0)
                           kIsWeb
-                              ? 'Only on YouTube, tap to play: $youTube'
+                              ? 'Only on YouTube: $youTube'
                               : 'Only on YouTube, may not play: $youTube',
                       ].join('\n'),
                     ),

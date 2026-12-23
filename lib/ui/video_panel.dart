@@ -39,8 +39,11 @@ class VideoPanel extends StatelessWidget {
                         child: HtmlElementView.fromTagName(
                           key: ValueKey(track.id),
                           tagName: 'div',
-                          onElementCreated: (host) =>
-                              showYouTube(host, track.uri, player.videoEnded),
+                          onElementCreated: (host) => showYouTube(
+                            host,
+                            track.uri,
+                            (failed) => player.videoEnded(failed: failed),
+                          ),
                         ),
                       ),
                     ],

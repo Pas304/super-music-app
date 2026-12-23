@@ -40,7 +40,8 @@
         videoId,
         playerVars: { autoplay: 1, playsinline: 1 },
         events: {
-          onStateChange: (e) => e.data === YT.PlayerState.ENDED && onEnd(),
+          onStateChange: (e) => e.data === YT.PlayerState.ENDED && onEnd(false),
+          onError: () => onEnd(true),
         },
       });
       if (window.YT?.Player) return show();

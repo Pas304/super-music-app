@@ -125,11 +125,12 @@ A browser allows less than the apps do:
 
 - SoundCloud and Audius songs play. SoundCloud refuses requests from other websites, so they go through `api/proxy.js`,
   which Vercel runs. Anyone who knows the address can use it, and what it passes on counts towards your Vercel limits.
-- Songs from YouTube are skipped. When you tap one, the app looks for it on SoundCloud and Audius and keeps what it finds;
-  **Retry Missing Tracks** in the playlist does that for all of them. After that it tries the public Piped and Invidious
-  servers, which often refuse. Your own server can be set in Settings; it needs HTTPS and has to allow other websites.
-  If all of that fails, the video opens in YouTube's own player. It has to stay visible, may show ads and stops when the
-  phone is locked, which is why playlists still skip these songs.
+- Songs from YouTube play through the public Piped and Invidious servers, which often refuse. The app asks them for the
+  next song while the current one plays. Your own server can be set in Settings; it needs HTTPS and has to allow other
+  websites. Without an answer, the app looks for the song on SoundCloud and Audius and keeps what it finds;
+  **Retry Missing Tracks** in the playlist does that for all of them. If all of that fails, the video opens in YouTube's
+  own player and the playlist goes on after it. It has to stay visible and may show ads. On a locked phone, where videos
+  do not play, the song is skipped.
 - There are no own files, offline songs, equalizer or Spotify links. Playlist files do work.
 - Safari may delete what a website saved if you do not open it for a week. Sign in, so that your library is in the cloud.
 
