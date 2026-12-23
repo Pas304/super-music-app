@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
@@ -64,7 +65,7 @@ class _LibraryPageState extends State<LibraryPage> {
           'Library',
           actions: [
             ShuffleButton(app.library),
-            if (app.library.isNotEmpty) addButton,
+            if (!kIsWeb && app.library.isNotEmpty) addButton,
           ],
         ),
         Expanded(
@@ -74,10 +75,12 @@ class _LibraryPageState extends State<LibraryPage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text(
-                        'Add your FLAC, MP3 and other audio files to begin.',
+                        kIsWeb
+                            ? 'Your own files play in the app for Windows or iPhone.'
+                            : 'Add your FLAC, MP3 and other audio files to begin.',
                       ),
                       const SizedBox(height: 16),
-                      addButton,
+                      if (!kIsWeb) addButton,
                     ],
                   ),
                 )

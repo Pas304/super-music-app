@@ -115,6 +115,23 @@ values can point to each other with `var(--name)`. See `themes/` for examples an
 }
 ```
 
+## Web version (Vercel)
+
+Import this repository once at Vercel ("Add New > Project"). `vercel.json` and `vercel-build.sh` hold all settings, so
+change none there. From then on every push to `main` is built and published. On an iPhone, open the address in Safari and
+choose Share > "Add to Home Screen" to get a full-screen app with its own icon.
+
+A browser allows less than the apps do:
+
+- Only Audius songs play. SoundCloud and the YouTube servers refuse requests from other websites. Songs from there stay
+  in your playlists and are skipped.
+- There are no own files, offline songs, equalizer or Spotify links. Playlist files do work.
+- Safari may delete what a website saved if you do not open it for a week. Sign in, so that your library is in the cloud.
+
+To try it here: `flutter run -d chrome`. After an update of `sqflite_common_ffi_web`, run
+`dart run sqflite_common_ffi_web:setup --force` to renew the two database files in `web/`. Use the same Flutter version in
+`vercel-build.sh` and `.github/workflows/ios-build.yml`.
+
 ## iPhone
 
 Every push builds an unsigned `.ipa` (Actions tab, artifact `SuperMusicApp-unsigned-ipa`).

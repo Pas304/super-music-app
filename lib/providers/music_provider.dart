@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../core/models.dart';
@@ -71,14 +72,17 @@ class ProviderException implements Exception {
 
 const userAgent = 'FlutterMusicPlayer/0.1';
 
+/// Not in browsers: they send their own, and Safari and Firefox would first ask
+/// each server for leave to change it.
+const agentHeader = kIsWeb ? <String, String>{} : {'User-Agent': userAgent};
+
 Future<Object?> getJson(
   http.Client client,
   Uri uri, {
   Duration busyDelay = const Duration(seconds: 2),
 }) async {
-  Future<http.Response> ask() => client
-      .get(uri, headers: {'User-Agent': userAgent})
-      .timeout(const Duration(seconds: 6));
+  Future<http.Response> ask() =>
+      client.get(uri, headers: agentHeader).timeout(const Duration(seconds: 6));
   var response = await ask();
   // Busy, not broken: wait as long as it asks, within reason.
   for (var i = 1; response.statusCode == 429 && i <= 3; i++) {
@@ -114,8 +118,16 @@ class ProviderRegistry {
     _providers[provider.id] = provider;
   }
 
+  /// Browsers cannot reach every source, so the web version lacks some.
+  bool has(String id) => _providers.containsKey(id);
+
   MusicProvider operator [](String id) =>
-      _providers[id] ?? (throw StateError('No provider "$id" is installed'));
+      _providers[id] ??
+      (throw kIsWeb
+          ? const ProviderException(
+              'it only plays in the app for Windows or iPhone',
+            )
+          : StateError('No provider "$id" is installed'));
 
   Iterable<MusicProvider> get all => _providers.values;
   Iterable<MusicProvider> get enabled =>

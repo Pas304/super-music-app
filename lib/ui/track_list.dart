@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -365,7 +366,7 @@ class TrackMenu extends StatelessWidget {
             item(
               Icons.download,
               'Download offline',
-              () => app.player.download(track),
+              kIsWeb ? null : () => app.player.download(track),
             ),
         ];
       },

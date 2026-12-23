@@ -49,31 +49,33 @@ class _SignInPageState extends State<SignInPage> {
     });
     final cloud = AppScope.of(context).cloud;
     final messenger = ScaffoldMessenger.of(context);
-    String? error;
-    try {
-      await cloud.signIn(email, _password.text, create: _create);
-    } on ProviderException catch (e) {
-      error = e.message;
-    } catch (e) {
-      error = 'Could not sign in: ${describeError(e)}';
-    }
-    if (error == null) {
-      TextInput.finishAutofillContext();
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(switch (cloud.error) {
-            null => 'Signed in and synced',
-            final problem => 'Signed in, but not synced: $problem',
-          }),
-        ),
-      );
-      if (mounted) Navigator.pop(context);
-    } else if (mounted) {
+    // Leaves from the catch: Dart's web compiler gets a nullable "error" that is
+    // read after an awaiting try wrong, and showed a good sign-in as a failure.
+    void fail(String error) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _error = error;
       });
     }
+
+    try {
+      await cloud.signIn(email, _password.text, create: _create);
+    } on ProviderException catch (e) {
+      return fail(e.message);
+    } catch (e) {
+      return fail('Could not sign in: ${describeError(e)}');
+    }
+    TextInput.finishAutofillContext();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(switch (cloud.error) {
+          null => 'Signed in and synced',
+          final problem => 'Signed in, but not synced: $problem',
+        }),
+      ),
+    );
+    if (mounted) Navigator.pop(context);
   }
 
   @override

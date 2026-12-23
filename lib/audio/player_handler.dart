@@ -48,7 +48,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     player.bufferedPositionStream.listen((buffered) {
       final current = track;
       final duration = player.duration;
-      if (dataSaver ||
+      if (kIsWeb ||
+          dataSaver ||
           current == null ||
           current.id == _autoSaved ||
           duration == null) {
@@ -103,14 +104,19 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Whether the queue is endless.
   bool get isRadio => _more != null;
 
-  /// With [more], the queue never ends: it is asked for songs near the end.
+  /// Starts at [index], or at the first song that can play here. With [more],
+  /// the queue never ends: it is asked for songs near the end.
   Future<void> playTracks(
     List<Track> tracks, {
-    int index = 0,
+    int? index,
     Future<List<Track>> Function()? more,
   }) async {
     final request = ++_request;
     _more = more;
+    if (index == null) {
+      index = tracks.indexWhere((t) => _providers.has(t.providerId));
+      if (index < 0) index = 0;
+    }
     final selected = tracks[index];
     try {
       // The chosen track must resolve; other unavailable ones just drop out.
@@ -145,7 +151,10 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<void> addToQueue(List<Track> tracks, {bool next = false}) async {
     if (player.sequence.isEmpty) return playTracks(tracks);
     try {
-      final sources = await Future.wait(tracks.map(_source));
+      final playable = tracks.where((t) => _providers.has(t.providerId));
+      final sources = await Future.wait(
+        (playable.isEmpty ? tracks : playable).map(_source),
+      );
       final ended = player.processingState == ProcessingState.completed;
       final index = next
           ? (player.currentIndex ?? 0) + 1
@@ -181,6 +190,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final request = _request;
     try {
       for (final track in await more()) {
+        if (!_providers.has(track.providerId)) continue;
         final source = await _source(track);
         if (request != _request) return;
         // One at a time: the media_kit bridge misplaces songs added together.
@@ -212,7 +222,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final file = await _cachedFile(track);
     if (file != null) return AudioSource.uri(file.uri, tag: track);
     final provider = _providers[track.providerId];
-    if (track.providerId == 'local') {
+    // Browsers have no local proxy to look an address up late. The one source
+    // that works there has addresses that do not expire.
+    if (kIsWeb || track.providerId == 'local') {
       return AudioSource.uri(await provider.resolve(track), tag: track);
     }
     return LazyAudioSource(

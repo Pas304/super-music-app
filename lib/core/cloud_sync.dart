@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-import '../providers/music_provider.dart' show ProviderException, userAgent;
+import '../providers/music_provider.dart' show ProviderException, agentHeader;
 import 'database.dart';
 import 'sync_data.dart';
 
@@ -296,7 +296,7 @@ class CloudSync extends ChangeNotifier {
         if (token != null) 'Authorization': 'Bearer $token',
         'Content-Type': 'application/json',
         'Prefer': 'return=representation',
-        'User-Agent': userAgent,
+        ...agentHeader,
       });
     if (body != null) request.body = jsonEncode(body);
     final response = await http.Response.fromStream(

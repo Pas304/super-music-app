@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
@@ -16,7 +17,9 @@ const _destinations = [
   (icon: Icons.library_music, label: 'Library', page: LibraryPage()),
   (icon: Icons.search, label: 'Search', page: SearchPage()),
   (icon: Icons.queue_music, label: 'Playlists', page: PlaylistsPage()),
-  (icon: Icons.equalizer, label: 'Equalizer', page: EqualizerPage()),
+  // Its filters belong to the engine of the apps.
+  if (!kIsWeb)
+    (icon: Icons.equalizer, label: 'Equalizer', page: EqualizerPage()),
   (icon: Icons.settings, label: 'Settings', page: SettingsPage()),
 ];
 

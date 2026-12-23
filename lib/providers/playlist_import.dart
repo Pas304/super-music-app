@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../core/models.dart';
@@ -79,8 +80,14 @@ Future<ImportedPlaylist> fetchSpotify(
 }
 
 Future<String> _spotifyPage(String path, http.Client? client) async {
+  if (kIsWeb) {
+    throw const FormatException(
+      'Browsers cannot read Spotify links. Use a playlist file here, or the '
+      'app for Windows or iPhone',
+    );
+  }
   final uri = Uri.https('open.spotify.com', '/$path');
-  final headers = {'User-Agent': userAgent};
+  const headers = agentHeader;
   final response =
       await (client?.get(uri, headers: headers) ??
               http.get(uri, headers: headers))

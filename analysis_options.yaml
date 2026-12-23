@@ -6,3 +6,4 @@ analyzer:
     - ios/**
     - windows/**
     - packages/**
+    - web/**

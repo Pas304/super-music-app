@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
@@ -77,56 +78,58 @@ class SettingsPage extends StatelessWidget {
             padding: listPadding(context),
             children: [
               const SyncCard(),
-              heading('Streaming'),
-              SwitchListTile(
-                title: const Text('Data Saver (low bandwidth audio)'),
-                subtitle: const Text(
-                  'Lighter streams, about 1 MB a minute or less, and only the '
-                  'next song is loaded ahead. Audius has one quality, about '
-                  '2.4 MB a minute.',
+              if (!kIsWeb) ...[
+                heading('Streaming'),
+                SwitchListTile(
+                  title: const Text('Data Saver (low bandwidth audio)'),
+                  subtitle: const Text(
+                    'Lighter streams, about 1 MB a minute or less, and only the '
+                    'next song is loaded ahead. Audius has one quality, about '
+                    '2.4 MB a minute.',
+                  ),
+                  value: app.dataSaver,
+                  onChanged: app.setDataSaver,
                 ),
-                value: app.dataSaver,
-                onChanged: app.setDataSaver,
-              ),
-              ListTile(
-                title: const Text(
-                  'Migrate saved tracks to SoundCloud / Audius',
+                ListTile(
+                  title: const Text(
+                    'Migrate saved tracks to SoundCloud / Audius',
+                  ),
+                  subtitle: Text(switch (app.migration) {
+                    (:final done, :final total) =>
+                      'Searching: $done of $total songs checked',
+                    null when app.youTubeSongs == 0 =>
+                      'No saved song uses YouTube.',
+                    null =>
+                      'Songs still on YouTube: ${app.youTubeSongs}. Songs that '
+                          'no other source has stay there.',
+                  }),
+                  trailing: FilledButton.tonal(
+                    onPressed: app.migration != null || app.youTubeSongs == 0
+                        ? null
+                        : () => _migrate(context),
+                    child: const Text('Migrate'),
+                  ),
                 ),
-                subtitle: Text(switch (app.migration) {
-                  (:final done, :final total) =>
-                    'Searching: $done of $total songs checked',
-                  null when app.youTubeSongs == 0 =>
-                    'No saved song uses YouTube.',
-                  null =>
-                    'Songs still on YouTube: ${app.youTubeSongs}. Songs that '
-                        'no other source has stay there.',
-                }),
-                trailing: FilledButton.tonal(
-                  onPressed: app.migration != null || app.youTubeSongs == 0
-                      ? null
-                      : () => _migrate(context),
-                  child: const Text('Migrate'),
+                heading('Offline songs'),
+                ListTile(
+                  title: const Text('Storage limit'),
+                  subtitle: Text(
+                    '${(app.cacheUsed / _gigabyte).toStringAsFixed(2)} GB used. '
+                    'When full, the least recently played songs are removed.',
+                  ),
+                  trailing: DropdownButton<int>(
+                    value: app.cacheLimit,
+                    onChanged: (bytes) => app.setCacheLimit(bytes!),
+                    items: [
+                      for (final size in const [1, 2, 5, 10, 20, 50])
+                        DropdownMenuItem(
+                          value: size * _gigabyte,
+                          child: Text('$size GB'),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-              heading('Offline songs'),
-              ListTile(
-                title: const Text('Storage limit'),
-                subtitle: Text(
-                  '${(app.cacheUsed / _gigabyte).toStringAsFixed(2)} GB used. '
-                  'When full, the least recently played songs are removed.',
-                ),
-                trailing: DropdownButton<int>(
-                  value: app.cacheLimit,
-                  onChanged: (bytes) => app.setCacheLimit(bytes!),
-                  items: [
-                    for (final size in const [1, 2, 5, 10, 20, 50])
-                      DropdownMenuItem(
-                        value: size * _gigabyte,
-                        child: Text('$size GB'),
-                      ),
-                  ],
-                ),
-              ),
+              ],
               heading('Search in'),
               for (final source in app.providers.all) ...[
                 SwitchListTile(

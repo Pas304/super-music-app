@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart'
@@ -12,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart';
 
 import 'audio/player_handler.dart';
 import 'core/app_controller.dart';
@@ -29,44 +31,37 @@ import 'ui/shell.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // One engine on both platforms, so gapless and the equalizer behave the same.
-  JustAudioMediaKit.title = 'Super Music App';
-  JustAudioMediaKit.prefetchPlaylist = true;
-  // Pitch control rewrites mpv's filter chain and would erase the equalizer.
-  JustAudioMediaKit.pitch = false;
-  JustAudioMediaKit.ensureInitialized(iOS: true);
-  // The default gives up after 5 seconds, too soon for free servers.
-  await (JustAudioPlatform.instance as JustAudioMediaKit).setMpvProperty(
-    'network-timeout',
-    '30',
-  );
+  if (!kIsWeb) await _startEngine();
   await (await AudioSession.instance).configure(
     const AudioSessionConfiguration.music(),
   );
 
-  final support = (await getApplicationSupportDirectory()).path;
-  final documents = (await getApplicationDocumentsDirectory()).path;
-  final artDir = p.join(support, 'art');
-  final cacheDir = p.join(support, 'cache');
-  for (final dir in [artDir, cacheDir]) {
-    await Directory(dir).create(recursive: true);
-  }
-  // Downloads cut off by a crash or a forced quit.
-  await for (final file in Directory(cacheDir).list()) {
-    if (file.path.endsWith('.part')) await file.delete();
-  }
+  final (:artDir, :cacheDir, :documents, :database) = kIsWeb
+      ? (artDir: '', cacheDir: '', documents: '', database: 'music.db')
+      : await _folders();
 
   final db = await MusicDatabase.open(
-    Platform.isIOS ? databaseFactorySqflitePlugin : databaseFactoryFfi,
-    p.join(support, 'music.db'),
+    kIsWeb
+        ? databaseFactoryFfiWeb
+        : Platform.isIOS
+        ? databaseFactorySqflitePlugin
+        : databaseFactoryFfi,
+    database,
   );
   final local = LocalProvider(db, root: documents, artDir: artDir);
   // Searched and matched in this order.
-  final providers = ProviderRegistry()
-    ..register(local)
-    ..register(SoundCloudProvider())
-    ..register(AudiusProvider())
-    ..register(InvidiousPipedProvider());
+  final providers = ProviderRegistry();
+  if (kIsWeb) {
+    // Browsers have no music folder, and SoundCloud and the YouTube servers
+    // refuse requests from other websites.
+    providers.register(AudiusProvider());
+  } else {
+    providers
+      ..register(local)
+      ..register(SoundCloudProvider())
+      ..register(AudiusProvider())
+      ..register(InvidiousPipedProvider());
+  }
 
   final covers = CoverArt(db);
   final player = await AudioService.init(
@@ -106,9 +101,44 @@ Future<void> main() async {
   // First, so that both devices do not look for the same songs.
   await controller.cloud.sync();
   // Whoever switches YouTube on wants to keep it.
-  if (providers.disabled.contains(AppController.youTube)) {
+  if (!kIsWeb && providers.disabled.contains(AppController.youTube)) {
     unawaited(controller.leaveYouTube());
   }
+}
+
+/// One engine on both platforms, so gapless and the equalizer behave the same.
+Future<void> _startEngine() async {
+  JustAudioMediaKit.title = 'Super Music App';
+  JustAudioMediaKit.prefetchPlaylist = true;
+  // Pitch control rewrites mpv's filter chain and would erase the equalizer.
+  JustAudioMediaKit.pitch = false;
+  JustAudioMediaKit.ensureInitialized(iOS: true);
+  // The default gives up after 5 seconds, too soon for free servers.
+  await (JustAudioPlatform.instance as JustAudioMediaKit).setMpvProperty(
+    'network-timeout',
+    '30',
+  );
+}
+
+Future<({String artDir, String cacheDir, String documents, String database})>
+_folders() async {
+  final support = (await getApplicationSupportDirectory()).path;
+  final documents = (await getApplicationDocumentsDirectory()).path;
+  final artDir = p.join(support, 'art');
+  final cacheDir = p.join(support, 'cache');
+  for (final dir in [artDir, cacheDir]) {
+    await Directory(dir).create(recursive: true);
+  }
+  // Downloads cut off by a crash or a forced quit.
+  await for (final file in Directory(cacheDir).list()) {
+    if (file.path.endsWith('.part')) await file.delete();
+  }
+  return (
+    artDir: artDir,
+    cacheDir: cacheDir,
+    documents: documents,
+    database: p.join(support, 'music.db'),
+  );
 }
 
 class MusicApp extends StatelessWidget {

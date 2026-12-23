@@ -97,7 +97,8 @@ class CoverArt extends ChangeNotifier {
   /// The official release of [song].
   Future<Release?> find(ImportedSong song) async {
     final query = '${firstArtist(song.artist)} ${coreTitle(song.title)}'.trim();
-    return _best(song, await _deezer(query)) ??
+    // Deezer refuses requests from browsers.
+    return _best(song, kIsWeb ? const [] : await _deezer(query)) ??
         _best(song, await _apple(query));
   }
 
