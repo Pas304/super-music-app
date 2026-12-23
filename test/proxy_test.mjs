@@ -1,0 +1,64 @@
+// Run with: node --test test/proxy_test.mjs
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import test from 'node:test';
+import proxy from '../api/proxy.js';
+
+const real = globalThis.fetch;
+const file = Buffer.from(Array.from({ length: 30 }, (_, i) => i));
+
+// SoundCloud with one song in three pieces of ten bytes.
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(input);
+  if (url.hostname === '127.0.0.1') return real(input, init);
+  if (url.pathname === '/discover') return new Response('https://a-v2.sndcdn.com/assets/a.js');
+  if (url.pathname === '/assets/a.js') return new Response(`client_id:"${'x'.repeat(32)}"`);
+  if (url.pathname === '/tracks/1') {
+    const format = { protocol: 'hls', mime_type: 'audio/mp4; codecs="mp4a.40.2"' };
+    return Response.json({
+      policy: 'MONETIZE',
+      media: { transcodings: [{ preset: 'aac_160k', format, url: 'https://api-v2.soundcloud.com/media/1' }] },
+    });
+  }
+  if (url.pathname === '/tracks/2') return Response.json({ policy: 'SNIP' });
+  if (url.pathname === '/media/1') return Response.json({ url: 'https://cdn.test/list' });
+  if (url.pathname === '/list') {
+    return new Response('#EXTM3U\n#EXT-X-MAP:URI="/p0"\n#EXTINF:1,\n/p1\n#EXTINF:1,\n/p2\n');
+  }
+  const part = file.subarray(url.pathname[2] * 10, url.pathname[2] * 10 + 10);
+  if (init.method === 'HEAD') return new Response(null, { headers: { 'content-length': '10' } });
+  const [, from, to] = /bytes=(\d+)-(\d+)/.exec(init.headers.Range);
+  return new Response(part.subarray(+from, +to + 1), { status: 206 });
+};
+
+test('joins the pieces of a song and answers byte ranges', async (t) => {
+  const server = http.createServer(proxy).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise((r) => server.once('listening', r));
+  const ask = (query, headers = {}) =>
+    fetch(`http://127.0.0.1:${server.address().port}/api/proxy?${query}`, { headers, redirect: 'manual' });
+  const bytes = async (r) => [...new Uint8Array(await r.arrayBuffer())];
+
+  const whole = await ask('stream=1');
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get('access-control-allow-origin'), '*');
+  assert.deepEqual(await bytes(whole), [...file]);
+
+  const middle = await ask('stream=1', { Range: 'bytes=8-21' });
+  assert.equal(middle.status, 206);
+  assert.equal(middle.headers.get('content-range'), 'bytes 8-21/30');
+  assert.deepEqual(await bytes(middle), [...file.subarray(8, 22)]);
+
+  assert.deepEqual(await bytes(await ask('stream=1', { Range: 'bytes=-3' })), [27, 28, 29]);
+  assert.equal((await ask('stream=1', { Range: 'bytes=30-' })).status, 416);
+  assert.equal((await ask('stream=2')).status, 404);
+  for (const path of ['me', 'tracks/1/../../me', 'https://example.com/']) {
+    assert.equal((await ask(`path=${encodeURIComponent(path)}`)).status, 400);
+  }
+  const location = async (agent) =>
+    (await ask('stream=1', { 'User-Agent': agent })).headers.get('location');
+  assert.equal(await location('AppleWebKit/605 Version/18 Safari/604'), 'https://cdn.test/list');
+  assert.equal(await location('AppleWebKit/537 Chrome/150.0 Safari/537'), 'https://cdn.test/list');
+  assert.equal(await location('AppleWebKit/537 Chrome/120.0 Safari/537'), null);
+  assert.equal(await location('Gecko/20100101 Firefox/140.0'), null);
+});

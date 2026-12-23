@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, setEquals;
 import 'package:http/http.dart' as http;
 
 import '../core/models.dart';
@@ -536,7 +536,12 @@ bool _otherVersion(ImportedSong song, Track track) {
 int? broadScore(ImportedSong song, Track track) {
   if ((song.duration, track.duration) case (final a?, final b?)) {
     final off = (a - b).inSeconds.abs();
-    if (off > 5 || _otherVersion(song, track)) return null;
+    // The same name and artist may be a shorter or longer edit.
+    final sameName = setEquals(
+      _words(track.title).difference(_filler).difference(_words(song.artist)),
+      _words(coreTitle(song.title)).difference(_filler),
+    );
+    if (off > (sameName ? 15 : 5) || _otherVersion(song, track)) return null;
     final found = {..._words(track.title), ..._words(track.artist)};
     // Joined, so that "AdeleVEVO" counts as Adele.
     final text = found.join(' ');

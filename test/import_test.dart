@@ -230,6 +230,10 @@ void main() {
     );
     expect(matchScore(gong, upload2('Bang a Gong', 268)), isNotNull);
     expect(matchScore(gong, upload2('Bang a Gong', 275)), isNull);
+    // A slightly different edit will do if nothing else differs.
+    expect(broadScore(gong, upload2('Bang a Gong', 275)), 9);
+    expect(broadScore(gong, upload2('Bang a Gong', 285)), isNull);
+    expect(broadScore(gong, upload2('Bang a Gong Again', 275)), isNull);
     expect(matchScore(gong, upload2('Bang a Gong (X Flip)', 266)), isNull);
     final remix = song('Hello (Club Remix)', 'Adele', 200);
     expect(matchScore(remix, track('Hello', 'Adele')), isNull);

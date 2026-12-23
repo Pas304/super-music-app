@@ -55,7 +55,7 @@ Spotify's public page lists at most 100 songs. For a longer playlist the import 
 open it in the Spotify desktop app, click a song, press Ctrl+A and Ctrl+C, then choose **Add copied songs**.
 An Exportify CSV also has every song.
 
-Songs that no source has stay with the playlist. Open it and choose **Retry All Unmatched** to look for
+Songs that no source has stay with the playlist. Open it and choose **Retry Missing Tracks** to look for
 all of them again, or **Find them** to search for a match by hand.
 
 ## Cloud sync
@@ -123,12 +123,15 @@ choose Share > "Add to Home Screen" to get a full-screen app with its own icon.
 
 A browser allows less than the apps do:
 
-- Only Audius songs play. SoundCloud and the YouTube servers refuse requests from other websites. Songs from there stay
-  in your playlists and are skipped.
+- SoundCloud and Audius songs play. SoundCloud refuses requests from other websites, so they go through `api/proxy.js`,
+  which Vercel runs. Anyone who knows the address can use it, and what it passes on counts towards your Vercel limits.
+- Songs from YouTube do not play and are skipped. **Retry Missing Tracks** in the playlist looks for them on SoundCloud and
+  Audius.
 - There are no own files, offline songs, equalizer or Spotify links. Playlist files do work.
 - Safari may delete what a website saved if you do not open it for a week. Sign in, so that your library is in the cloud.
 
-To try it here: `flutter run -d chrome`. After an update of `sqflite_common_ffi_web`, run
+To try it here: `flutter run -d chrome` (without SoundCloud, which needs `vercel dev`). The proxy's test is
+`node --test test/proxy_test.mjs`. After an update of `sqflite_common_ffi_web`, run
 `dart run sqflite_common_ffi_web:setup --force` to renew the two database files in `web/`. Use the same Flutter version in
 `vercel-build.sh` and `.github/workflows/ios-build.yml`.
 

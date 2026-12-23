@@ -222,8 +222,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final file = await _cachedFile(track);
     if (file != null) return AudioSource.uri(file.uri, tag: track);
     final provider = _providers[track.providerId];
-    // Browsers have no local proxy to look an address up late. The one source
-    // that works there has addresses that do not expire.
+    // Browsers have no local proxy to look an address up late. The
+    // sources that work there have addresses that do not expire.
     if (kIsWeb || track.providerId == 'local') {
       return AudioSource.uri(await provider.resolve(track), tag: track);
     }

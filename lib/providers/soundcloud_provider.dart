@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../core/models.dart';
@@ -8,6 +9,9 @@ import 'music_provider.dart';
 ///
 /// Many official releases are previews or encrypted there; those are left out,
 /// so what remains is mostly uploads by users and independent artists.
+///
+/// It refuses requests from browsers, so the web version goes through
+/// `api/proxy.js` on its own server.
 class SoundCloudProvider
     implements MusicProvider, RadioProvider, BandwidthProvider {
   SoundCloudProvider({http.Client? client}) : _client = client ?? http.Client();
@@ -33,6 +37,9 @@ class SoundCloudProvider
 
   @override
   Future<Uri> resolve(Track track) async {
+    if (kIsWeb) {
+      return _proxy({'stream': track.uri, if (dataSaver) 'light': '1'});
+    }
     final json = await _get('tracks/${track.uri}');
     final streams = _streams(json);
     if (streams.isEmpty) {
@@ -53,6 +60,9 @@ class SoundCloudProvider
     );
     return Uri.parse(link['url'] as String);
   }
+
+  static Uri _proxy(Map<String, String> query) =>
+      Uri.base.resolve('/api/proxy').replace(queryParameters: query);
 
   List<Track> _tracks(Map<String, dynamic> json) => [
     for (final t in (json['collection'] as List).cast<Map<String, dynamic>>())
@@ -102,6 +112,10 @@ class SoundCloudProvider
     String path, [
     Map<String, String> query = const {},
   ]) async {
+    if (kIsWeb) {
+      return await getJson(_client, _proxy({...query, 'path': path}))
+          as Map<String, dynamic>;
+    }
     Future<Object?> ask() async => getJson(
       _client,
       Uri.https('api-v2.soundcloud.com', '/$path', {

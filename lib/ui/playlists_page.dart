@@ -27,12 +27,13 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _retry = (done: 0, total: playlist.missingCount));
     try {
-      final found = await app.retryMissing(
+      var found = await app.retryMissing(
         playlist.id,
         onProgress: (done, total) {
           if (mounted) setState(() => _retry = (done: done, total: total));
         },
       );
+      found += await app.leaveYouTube(again: true);
       messenger.showSnackBar(SnackBar(content: Text('Songs found: $found')));
     } finally {
       if (mounted) setState(() => _retry = null);
@@ -89,6 +90,11 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
             : app.db.playlistTracks(open.id),
         builder: (context, snapshot) {
           final tracks = snapshot.data ?? const <Track>[];
+          final youTube = tracks
+              .where((t) => t.providerId == AppController.youTube)
+              .length;
+          // Looking for YouTube songs elsewhere comes after the missing ones.
+          final progress = app.migration ?? _retry;
           return CollectionView(
             key: ValueKey(open.id),
             title: open.name,
@@ -98,24 +104,34 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
             tracks: tracks,
             backLabel: 'All playlists',
             onBack: () => setState(() => _open = null),
-            notice: open.missingCount == 0
+            notice: open.missingCount + youTube == 0
                 ? null
                 : ListTile(
                     leading: const Icon(Icons.search_off),
-                    title: Text('Songs not found yet: ${open.missingCount}'),
-                    subtitle: _retry != null
-                        ? Text('Searching: ${_retry!.done} of ${_retry!.total}')
+                    title: Text(
+                      [
+                        if (open.missingCount > 0)
+                          'Songs not found yet: ${open.missingCount}',
+                        if (youTube > 0)
+                          'Only on YouTube, may not play: $youTube',
+                      ].join('\n'),
+                    ),
+                    subtitle: progress != null
+                        ? Text(
+                            'Searching: ${progress.done} of ${progress.total}',
+                          )
                         : Wrap(
                             spacing: 8,
                             children: [
                               FilledButton.tonal(
                                 onPressed: () => _retryMissing(app, open),
-                                child: const Text('Retry All Unmatched'),
+                                child: const Text('Retry Missing Tracks'),
                               ),
-                              TextButton(
-                                onPressed: () => _findMissing(open),
-                                child: const Text('Find them'),
-                              ),
+                              if (open.missingCount > 0)
+                                TextButton(
+                                  onPressed: () => _findMissing(open),
+                                  child: const Text('Find them'),
+                                ),
                             ],
                           ),
                   ),

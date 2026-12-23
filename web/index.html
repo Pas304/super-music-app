@@ -18,6 +18,19 @@
   <link rel="manifest" href="manifest.json">
   <!-- Dark while the app loads, instead of a white flash. -->
   <style>html, body { background: #0D0F12; }</style>
+  <!-- An iPhone only lets a player start by itself, as for the next song on the
+       lock screen, once a touch has reached it. The app makes its one player at
+       startup; loading it empty on the first touch is enough. -->
+  <script>
+    const create = document.createElement;
+    document.createElement = function (tag) {
+      const element = create.apply(this, arguments);
+      if (tag === 'audio') {
+        addEventListener('touchend', () => element.src || element.load(), { once: true });
+      }
+      return element;
+    };
+  </script>
 </head>
 <body>
   <script src="flutter_bootstrap.js" async></script>

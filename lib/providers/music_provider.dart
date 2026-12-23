@@ -125,7 +125,8 @@ class ProviderRegistry {
       _providers[id] ??
       (throw kIsWeb
           ? const ProviderException(
-              'it only plays in the app for Windows or iPhone',
+              'its source does not work in a browser. Open its playlist and press '
+              '"Retry Missing Tracks"',
             )
           : StateError('No provider "$id" is installed'));
 
