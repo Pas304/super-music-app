@@ -20,6 +20,25 @@ const _liked = Playlist(id: 0, name: 'Liked songs');
 class _PlaylistsPageState extends State<PlaylistsPage> {
   Playlist? _open;
 
+  /// How far looking for missing songs again is.
+  ({int done, int total})? _retry;
+
+  Future<void> _retryMissing(AppController app, Playlist playlist) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _retry = (done: 0, total: playlist.missingCount));
+    try {
+      final found = await app.retryMissing(
+        playlist.id,
+        onProgress: (done, total) {
+          if (mounted) setState(() => _retry = (done: done, total: total));
+        },
+      );
+      messenger.showSnackBar(SnackBar(content: Text('Songs found: $found')));
+    } finally {
+      if (mounted) setState(() => _retry = null);
+    }
+  }
+
   Future<void> _delete(AppController app, Playlist playlist) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -84,10 +103,21 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
                 : ListTile(
                     leading: const Icon(Icons.search_off),
                     title: Text('Songs not found yet: ${open.missingCount}'),
-                    trailing: FilledButton.tonal(
-                      onPressed: () => _findMissing(open),
-                      child: const Text('Find them'),
-                    ),
+                    subtitle: _retry != null
+                        ? Text('Searching: ${_retry!.done} of ${_retry!.total}')
+                        : Wrap(
+                            spacing: 8,
+                            children: [
+                              FilledButton.tonal(
+                                onPressed: () => _retryMissing(app, open),
+                                child: const Text('Retry All Unmatched'),
+                              ),
+                              TextButton(
+                                onPressed: () => _findMissing(open),
+                                child: const Text('Find them'),
+                              ),
+                            ],
+                          ),
                   ),
             removeLabel: open == _liked ? 'Unlike' : 'Remove from playlist',
             onRemove: (track) async {

@@ -98,6 +98,13 @@ Future<void> main() async {
   );
   await controller.load();
   runApp(MusicApp(controller: controller));
+  // A phone keeps the app open for days, so launching is not enough.
+  AppLifecycleListener(
+    onResume: controller.cloud.sync,
+    onHide: controller.cloud.flush,
+  );
+  // First, so that both devices do not look for the same songs.
+  await controller.cloud.sync();
   // Whoever switches YouTube on wants to keep it.
   if (providers.disabled.contains(AppController.youTube)) {
     unawaited(controller.leaveYouTube());

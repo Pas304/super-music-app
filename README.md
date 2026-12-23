@@ -1,6 +1,6 @@
 # Super Music App
 
-Open-source, offline-capable, ad-free music player for Windows and iPhone. No account, no server.
+Open-source, offline-capable, ad-free music player for Windows and iPhone. No account needed, no server.
 
 ## Run
 
@@ -55,7 +55,21 @@ Spotify's public page lists at most 100 songs. For a longer playlist the import 
 open it in the Spotify desktop app, click a song, press Ctrl+A and Ctrl+C, then choose **Add copied songs**.
 An Exportify CSV also has every song.
 
-Songs that no source has stay with the playlist. Open it and choose **Find them** to search for a match by hand.
+Songs that no source has stay with the playlist. Open it and choose **Retry All Unmatched** to look for
+all of them again, or **Find them** to search for a match by hand.
+
+## Cloud sync
+
+Settings, **Connect GitHub**: paste a GitHub token that has only the `gist` permission, once on each device.
+Playlists, liked songs, the last 200 plays, "Don't recommend" and where each song streams from are kept in
+`super-music-app-sync.json`, a secret gist in your account. The app syncs when it opens, a few seconds after a change
+and when you pull down a page. What you remove on one device goes from the others too.
+
+- A secret gist is not listed, but anyone who has its address can read it. GitHub keeps its older versions.
+- The token is stored unencrypted in the app's database on that device, never in the gist or a backup.
+- Music files are not sent. A song that is a file on one device is a "not found yet" song on the others.
+
+**Export Backup** and **Import Backup** do the same with a file. An import only adds.
 
 ## Home
 

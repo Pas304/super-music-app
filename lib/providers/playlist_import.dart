@@ -373,7 +373,7 @@ Future<List<Track?>> matchSongs(
         // Files are searched one field at a time, so use a single word.
         ? _longestWord(song.title)
         : broad
-        ? '${song.title} ${song.artist}'.trim()
+        ? '${song.title.replaceAll(_tags, '')} ${song.artist}'.trim()
         : '${firstArtist(song.artist)} ${coreTitle(song.title)}'.trim();
     for (var attempt = 0; ; attempt++) {
       try {
@@ -545,9 +545,18 @@ int? broadScore(ImportedSong song, Track track) {
   return null;
 }
 
+/// "(feat. …)", "- Remastered 2011", "- Single Version": not part of the name.
+final _tags = RegExp(
+  r'\s*[(\[][^)\]]*\b(?:remaster(?:ed)?|feat|ft|featuring|(?:single|album) version)\b[^)\]]*[)\]]'
+  r'|\s+-\s+[^-]*\b(?:remaster(?:ed)?|(?:single|album) version)\b.*$'
+  r'|\s+(?:feat|ft)\.\s.*$',
+  caseSensitive: false,
+);
+
 /// The name without "(feat. …)", "[From …]" or "- Remastered 2011".
 String coreTitle(String title) {
   final core = title
+      .replaceAll(_tags, '')
       .replaceAll(RegExp(r'\s*[(\[][^)\]]*[)\]]'), '')
       .replaceFirst(RegExp(r'\s+-\s+.*$'), '')
       .trim();

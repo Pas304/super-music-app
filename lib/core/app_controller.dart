@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -13,6 +14,7 @@ import '../providers/local_provider.dart';
 import '../providers/music_provider.dart';
 import '../providers/playlist_import.dart';
 import '../theme/app_theme.dart';
+import 'cloud_sync.dart';
 import 'database.dart';
 import 'models.dart';
 import 'radio.dart';
@@ -28,8 +30,10 @@ class AppController extends ChangeNotifier {
     required this.lyrics,
     required this.covers,
     required List<AppTheme> builtInThemes,
+    http.Client? syncClient,
   }) : _builtInThemes = builtInThemes,
        theme = builtInThemes.first {
+    cloud = CloudSync(db, onApplied: _reloadShared, client: syncClient);
     player.cached.listen((track) {
       refreshLibrary();
       // Saves the lyrics too, so an offline song has them.
@@ -39,6 +43,7 @@ class AppController extends ChangeNotifier {
       if (track == null) return;
       await db.recordPlay(track);
       recent = await db.recentTracks();
+      cloud.changed();
       notifyListeners();
     });
   }
@@ -49,6 +54,10 @@ class AppController extends ChangeNotifier {
   final PlayerHandler player;
   final LyricsService lyrics;
   final CoverArt covers;
+  late final CloudSync cloud;
+
+  /// Whether Home should offer to set up [cloud].
+  bool offerSync = false;
   final List<AppTheme> _builtInThemes;
 
   List<Track> library = const [];
@@ -99,17 +108,9 @@ class AppController extends ChangeNotifier {
       }
     }
     await covers.load();
-    for (final (setting, blocked) in [
-      ('blocked_songs', blockedSongs),
-      ('blocked_artists', blockedArtists),
-    ]) {
-      if (await db.setting(setting) case final String saved) {
-        blocked.addAll((jsonDecode(saved) as List).cast<String>());
-      }
-    }
-    recent = await db.recentTracks();
-    await refreshLibrary();
-    await refreshPlaylists();
+    await _reloadShared();
+    await cloud.load();
+    offerSync = await db.setting('sync_declined') == null;
     await _refreshThemes();
     final themeName = await db.setting('theme');
     theme = themes.where((t) => t.name == themeName).firstOrNull ?? theme;
@@ -123,6 +124,55 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _reloadShared() async {
+    for (final (setting, blocked) in [
+      ('blocked_songs', blockedSongs),
+      ('blocked_artists', blockedArtists),
+    ]) {
+      blocked.clear();
+      if (await db.setting(setting) case final String saved) {
+        blocked.addAll((jsonDecode(saved) as List).cast<String>());
+      }
+    }
+    recent = await db.recentTracks();
+    playlists = await db.playlists();
+    await refreshLibrary();
+  }
+
+  Future<void> declineSync() async {
+    offerSync = false;
+    notifyListeners();
+    await db.saveSetting('sync_declined', 'true');
+  }
+
+  /// Looks again for the songs of a playlist that no source had. Returns how
+  /// many turned up.
+  Future<int> retryMissing(
+    int playlistId, {
+    required void Function(int done, int total) onProgress,
+  }) async {
+    final missing = await db.missingSongs(playlistId);
+    final found = await matchSongs(
+      providers,
+      missing.values.toList(),
+      onProgress: (done, _) => onProgress(done, missing.length),
+      cancelled: () => false,
+    );
+    final present = {
+      for (final track in await db.playlistTracks(playlistId)) track.id,
+    };
+    var count = 0;
+    for (final (i, position) in missing.keys.indexed) {
+      final track = found[i];
+      // One that is there already belongs to another song.
+      if (track == null || !present.add(track.id)) continue;
+      await db.resolveMissing(playlistId, position, track);
+      count++;
+    }
+    await refreshPlaylists();
+    return count;
+  }
+
   Future<void> refreshLibrary() async {
     library = await db.library();
     _libraryIds = {for (final track in library) track.id};
@@ -134,6 +184,7 @@ class AppController extends ChangeNotifier {
     _taste = await db.tasteTracks();
     likedIds = {for (final track in await db.likedTracks()) track.id};
     mixes = dailyMixes(_taste.where(recommends).toList(), DateTime.now());
+    cloud.changed();
     notifyListeners();
   }
 

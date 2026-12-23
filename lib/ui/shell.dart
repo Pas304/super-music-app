@@ -57,17 +57,21 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = AppScope.of(context).theme;
+    final app = AppScope.of(context);
+    final theme = app.theme;
     final pages = SafeArea(
       key: _pagesKey,
       bottom: false,
-      child: IndexedStack(
-        index: _index,
-        children: [
-          for (final (i, d) in _destinations.indexed)
-            // A hidden page should not keep animating.
-            TickerMode(enabled: i == _index, child: d.page),
-        ],
+      child: RefreshIndicator(
+        onRefresh: app.cloud.sync,
+        child: IndexedStack(
+          index: _index,
+          children: [
+            for (final (i, d) in _destinations.indexed)
+              // A hidden page should not keep animating.
+              TickerMode(enabled: i == _index, child: d.page),
+          ],
+        ),
       ),
     );
 

@@ -1,6 +1,12 @@
 import 'package:sqflite/sqflite.dart';
 
+import 'dart:convert';
+
 import 'models.dart';
+import 'sync_data.dart';
+
+/// [held] is what is saved here now, in the words of [merged].
+typedef SyncResult = ({SyncData merged, SyncData held, bool changed});
 
 class MusicDatabase {
   MusicDatabase._(this._db);
@@ -294,6 +300,223 @@ class MusicDatabase {
         return true;
       });
 
+  Future<SyncData> syncData() =>
+      _db.transaction((txn) async => (await _syncData(txn)).data);
+
+  /// What devices share, with the rows behind it by the same keys.
+  Future<_Shared> _syncData(Transaction txn) async {
+    Future<Set<String>> strings(String key) async {
+      final rows = await txn.query(
+        'settings',
+        where: 'key = ?',
+        whereArgs: [key],
+      );
+      return {
+        if (rows.isNotEmpty)
+          ...(jsonDecode(rows.first['value'] as String) as List).cast<String>(),
+      };
+    }
+
+    Future<(Songs, Map<String, Track>)> marked(String column) async {
+      final songs = <String, Map<String, Object?>>{};
+      final tracks = <String, Track>{};
+      for (final row in await txn.query(
+        'tracks',
+        where: '$column IS NOT NULL',
+        orderBy: '$column DESC, id',
+        limit: column == 'played_at' ? historyLength : null,
+      )) {
+        final track = Track.fromRow(row);
+        final song = songOf(track, at: row[column] as int);
+        final key = unusedKey(songs, songId(song));
+        songs[key] = song;
+        tracks[key] = track;
+      }
+      return (songs, tracks);
+    }
+
+    final playlists = <String, SyncedPlaylist>{};
+    final ids = <String, int>{};
+    final playlistTracks = <String, Map<String, Track>>{};
+    for (final p in await txn.query('playlists', orderBy: 'id')) {
+      final rows = [
+        ...await txn.rawQuery(
+          'SELECT t.*, p.position FROM playlist_tracks p '
+          'JOIN tracks t ON t.id = p.track_id WHERE p.playlist_id = ? '
+          'ORDER BY p.position, p.rowid',
+          [p['id']],
+        ),
+        ...await txn.query(
+          'missing_songs',
+          where: 'playlist_id = ?',
+          whereArgs: [p['id']],
+        ),
+      ];
+      // Not stable by itself, so rows that share a position go by their order.
+      final order = List.generate(rows.length, (i) => i)
+        ..sort((a, b) {
+          final by = (rows[a]['position'] as int).compareTo(
+            rows[b]['position'] as int,
+          );
+          return by == 0 ? a.compareTo(b) : by;
+        });
+      final songs = <String, Map<String, Object?>>{};
+      final tracks = <String, Track>{};
+      for (final row in order.map((i) => rows[i])) {
+        final track = row.containsKey('id') ? Track.fromRow(row) : null;
+        final song = track == null
+            ? {
+                for (final key in ['title', 'artist', 'duration_ms'])
+                  key: row[key],
+              }
+            : songOf(track);
+        final key = unusedKey(songs, songId(song));
+        songs[key] = song;
+        if (track != null) tracks[key] = track;
+      }
+      final name = p['name'] as String;
+      final key = unusedKey(playlists, name);
+      playlists[key] = (name: name, art: p['art'] as String?, songs: songs);
+      ids[key] = p['id'] as int;
+      playlistTracks[key] = tracks;
+    }
+    final (liked, likedTracks) = await marked('liked_at');
+    final (played, playedTracks) = await marked('played_at');
+    return (
+      data: SyncData(
+        playlists: playlists,
+        liked: liked,
+        played: played,
+        blockedSongs: await strings('blocked_songs'),
+        blockedArtists: await strings('blocked_artists'),
+      ),
+      ids: ids,
+      playlistTracks: playlistTracks,
+      marked: {'liked_at': likedTracks, 'played_at': playedTracks},
+    );
+  }
+
+  /// Replaces what is shared by what [combine] makes of it, all or nothing.
+  /// Songs and files that are only on this device stay.
+  Future<SyncResult> sync(
+    SyncData Function(SyncData local) combine,
+  ) => _db.transaction((txn) async {
+    final before = await _syncData(txn);
+    final merged = combine(before.data);
+    final local = aligned(before.data, merged);
+    // The rows behind `local`, which has the same order but other keys.
+    Map<String, Track> rows(Songs old, Songs now, Map<String, Track> of) => {
+      for (final (i, key) in old.keys.indexed) now.keys.elementAt(i): ?of[key],
+    };
+    var changed = false;
+    final batch = txn.batch();
+    void add(Track track) => batch.insert(
+      'tracks',
+      track.toRow(),
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+
+    for (final MapEntry(:key, value: id) in before.ids.entries) {
+      if (merged.playlists.containsKey(key)) continue;
+      batch.delete('playlists', where: 'id = ?', whereArgs: [id]);
+      changed = true;
+    }
+    for (final MapEntry(:key, value: playlist) in merged.playlists.entries) {
+      final songs = local.playlists[key]?.songs ?? const {};
+      final here = before.ids.containsKey(key)
+          ? rows(
+              before.data.playlists[key]!.songs,
+              songs,
+              before.playlistTracks[key]!,
+            )
+          : const <String, Track>{};
+      final used = <String>{};
+      final wanted = <String, Track?>{};
+      for (final MapEntry(key: name, value: song) in playlist.songs.entries) {
+        final mine = here[name];
+        final better =
+            mine == null ||
+            mine.providerId != 'local' && isBetter(song, songOf(mine));
+        final track = better ? trackOf(song) ?? mine : mine;
+        // A playlist holds an upload once: the second song stays missing.
+        wanted[name] = track != null && used.add(track.id) ? track : null;
+      }
+      final same =
+          before.ids.containsKey(key) &&
+          songs.length == wanted.length &&
+          wanted.entries.indexed.every(
+            (e) =>
+                songs.keys.elementAt(e.$1) == e.$2.key &&
+                here[e.$2.key]?.id == e.$2.value?.id,
+          );
+      if (same) continue;
+      changed = true;
+      final id =
+          before.ids[key] ??
+          await txn.insert('playlists', {
+            'name': playlist.name,
+            'art': playlist.art,
+          });
+      for (final table in ['playlist_tracks', 'missing_songs']) {
+        batch.delete(table, where: 'playlist_id = ?', whereArgs: [id]);
+      }
+      for (final (i, MapEntry(key: name, value: track))
+          in wanted.entries.indexed) {
+        if (track != null) {
+          add(track);
+          _link(batch, id, track, i);
+        } else {
+          final song = playlist.songs[name]!;
+          batch.insert('missing_songs', {
+            'playlist_id': id,
+            'position': i,
+            for (final key in ['title', 'artist', 'duration_ms'])
+              key: song[key],
+          });
+        }
+      }
+    }
+
+    for (final (column, old, now, wanted) in [
+      ('liked_at', before.data.liked, local.liked, merged.liked),
+      ('played_at', before.data.played, local.played, merged.played),
+    ]) {
+      final here = rows(old, now, before.marked[column]!);
+      void mark(String id, Object? at) {
+        changed = true;
+        batch.update('tracks', {column: at}, where: 'id = ?', whereArgs: [id]);
+      }
+
+      for (final MapEntry(:key, value: song) in wanted.entries) {
+        final mine = here[key];
+        final track = mine ?? trackOf(song);
+        final at = song['at'] as int? ?? _now;
+        if (track == null || mine != null && at == now[key]!['at']) continue;
+        if (mine == null) add(track);
+        mark(track.id, at);
+      }
+      if (column == 'played_at') continue; // Old plays only fall off the list.
+      for (final MapEntry(:key, value: track) in here.entries) {
+        if (!wanted.containsKey(key)) mark(track.id, null);
+      }
+    }
+
+    for (final (key, old, now) in [
+      ('blocked_songs', local.blockedSongs, merged.blockedSongs),
+      ('blocked_artists', local.blockedArtists, merged.blockedArtists),
+    ]) {
+      if (old.length == now.length && old.containsAll(now)) continue;
+      changed = true;
+      batch.insert('settings', {
+        'key': key,
+        'value': jsonEncode(now.toList()),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+    final held = changed ? (await _syncData(txn)).data : before.data;
+    return (merged: merged, held: aligned(held, merged), changed: changed);
+  });
+
   Future<List<Map<String, Object?>>> covers() => _db.query('covers');
 
   Future<void> saveCover(String trackId, Map<String, Object?> release) =>
@@ -419,3 +642,10 @@ class MusicDatabase {
   List<Track> _tracks(List<Map<String, Object?>> rows) =>
       rows.map(Track.fromRow).toList();
 }
+
+typedef _Shared = ({
+  SyncData data,
+  Map<String, int> ids,
+  Map<String, Map<String, Track>> playlistTracks,
+  Map<String, Map<String, Track>> marked,
+});

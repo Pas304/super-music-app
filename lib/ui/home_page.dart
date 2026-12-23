@@ -7,6 +7,7 @@ import '../core/app_controller.dart';
 import '../core/models.dart';
 import '../core/radio.dart';
 import '../providers/music_provider.dart';
+import 'cloud_sync.dart';
 import 'collection_view.dart';
 import 'import_dialog.dart';
 import 'search_page.dart';
@@ -87,6 +88,7 @@ class _HomePageState extends State<HomePage> {
     return ListView(
       padding: listPadding(context, vertical: 16),
       children: [
+        const SyncBanner(),
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: 8),
           child: _WaveCard(),

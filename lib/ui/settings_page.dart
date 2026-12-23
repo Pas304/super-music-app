@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
 import '../providers/music_provider.dart';
+import 'cloud_sync.dart';
 import 'track_list.dart';
 
 const _gigabyte = 1024 * 1024 * 1024;
@@ -75,6 +76,7 @@ class SettingsPage extends StatelessWidget {
           child: ListView(
             padding: listPadding(context),
             children: [
+              const SyncCard(),
               heading('Streaming'),
               SwitchListTile(
                 title: const Text('Data Saver (low bandwidth audio)'),
