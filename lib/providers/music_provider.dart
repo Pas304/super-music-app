@@ -124,10 +124,7 @@ class ProviderRegistry {
   MusicProvider operator [](String id) =>
       _providers[id] ??
       (throw kIsWeb
-          ? const ProviderException(
-              'its source does not work in a browser. Open its playlist and press '
-              '"Retry Missing Tracks"',
-            )
+          ? const ProviderException('it is a file on another device')
           : StateError('No provider "$id" is installed'));
 
   Iterable<MusicProvider> get all => _providers.values;

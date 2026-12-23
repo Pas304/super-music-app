@@ -164,6 +164,14 @@ void main() {
     await app.leaveYouTube(again: true);
     expect(source.searches, greaterThan(0));
 
+    // Tapping a song that does not play does the same for that song.
+    final gone = song('Known', 'audius', 200);
+    final other = await db.createPlaylist('Other');
+    await db.addToPlaylist(other, [gone]);
+    expect((await app.player.findElsewhere!(gone))?.id, 'soundcloud:Known');
+    expect((await db.playlistTracks(other)).single.id, 'soundcloud:Known');
+    expect(await app.findElsewhere(rare), isNull);
+
     // Two saved songs never become one.
     await db.addToPlaylist(id, [known]);
     expect(await app.leaveYouTube(), 0);

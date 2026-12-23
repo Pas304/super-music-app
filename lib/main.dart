@@ -52,11 +52,11 @@ Future<void> main() async {
   // Searched and matched in this order.
   final providers = ProviderRegistry();
   if (kIsWeb) {
-    // Browsers have no music folder, and the YouTube servers refuse requests
-    // from other websites.
+    // Browsers have no music folder.
     providers
       ..register(SoundCloudProvider())
-      ..register(AudiusProvider());
+      ..register(AudiusProvider())
+      ..register(InvidiousPipedProvider());
   } else {
     providers
       ..register(local)

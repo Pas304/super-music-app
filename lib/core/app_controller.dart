@@ -34,6 +34,7 @@ class AppController extends ChangeNotifier {
   }) : _builtInThemes = builtInThemes,
        theme = builtInThemes.first {
     cloud = CloudSync(db, onApplied: _reloadShared, client: syncClient);
+    player.findElsewhere = findElsewhere;
     player.cached.listen((track) {
       refreshLibrary();
       // Saves the lyrics too, so an offline song has them.
@@ -273,6 +274,45 @@ class AppController extends ChangeNotifier {
     for (final provider in providers.all) {
       if (provider case final BandwidthProvider source) source.dataSaver = on;
     }
+  }
+
+  /// Looks for [track] on the other sources. What turns up takes its place in
+  /// the library and on the user's other devices.
+  Future<Track?> findElsewhere(Track track) async {
+    if (track.providerId == 'local') return null;
+    final sources = ProviderRegistry();
+    providers.enabled
+        .where((s) => s.id != youTube || track.providerId != youTube)
+        .forEach(sources.register);
+    final song = (
+      title: track.title,
+      artist: track.artist,
+      duration: track.duration,
+    );
+    // An upload's length includes intros; the album's is the right one.
+    final release = await covers
+        .find(song)
+        .then<Release?>((r) => r, onError: (_) => null);
+    final match = (await matchSongs(
+      sources,
+      [
+        (
+          title: song.title,
+          artist: song.artist,
+          duration: release?.duration ?? song.duration,
+        ),
+      ],
+      onProgress: (_, _) {},
+      cancelled: () => false,
+      retryDelay: Duration.zero,
+    )).single;
+    if (match == null || match.id == track.id) return null;
+    if (await db.replaceTrack(track.id, match)) {
+      if (release != null) await covers.save(match.id, release);
+      await refreshPlaylists();
+      await refreshLibrary();
+    }
+    return match;
   }
 
   /// Moves saved songs from YouTube to the other enabled sources. A song that

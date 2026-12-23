@@ -30,6 +30,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     player.playbackEventStream.listen((_) => _broadcast(), onError: (_) {});
     player.playingStream.listen((_) => _broadcast());
     player.errorStream.listen((e) {
+      // Reported by playTracks if no other source has the song either.
+      if (_starting) return;
       final message = e.message ?? 'Playback failed';
       // Online tracks go through a local proxy, whose address says nothing.
       _errors.add(
@@ -85,6 +87,10 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<List<Track>> Function()? _more;
   bool _extending = false;
 
+  /// Finds a song that does not play on another source, and keeps that one.
+  Future<Track?> Function(Track track)? findElsewhere;
+  bool _starting = false;
+
   /// The request whose queue is in the player; behind [_request] while loading.
   int _loaded = 0;
 
@@ -104,6 +110,12 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Whether the queue is endless.
   bool get isRadio => _more != null;
 
+  /// Browsers look every address up at once, and those from YouTube expire: such
+  /// a song only plays when it is picked.
+  bool _queueable(Track track) =>
+      _providers.has(track.providerId) &&
+      !(kIsWeb && track.providerId == 'invidious_piped');
+
   /// Starts at [index], or at the first song that can play here. With [more],
   /// the queue never ends: it is asked for songs near the end.
   Future<void> playTracks(
@@ -114,44 +126,67 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final request = ++_request;
     _more = more;
     if (index == null) {
-      index = tracks.indexWhere((t) => _providers.has(t.providerId));
+      index = tracks.indexWhere(_queueable);
       if (index < 0) index = 0;
     }
     final selected = tracks[index];
+    Future<Track?> elsewhere() async => findElsewhere?.call(selected);
+    final attempts = [() async => selected, elsewhere];
+    // Public YouTube servers rarely give audio, so there they come last.
+    final order = _queueable(selected) ? attempts : attempts.reversed;
+    Object? problem;
+    _starting = true;
     try {
-      // The chosen track must resolve; other unavailable ones just drop out.
-      final sources = await Future.wait([
-        for (final track in tracks)
-          identical(track, selected)
-              ? _source(track, selected: true)
-              : _source(track)
-                    .then<AudioSource?>((s) => s, onError: (_) => null),
-      ]);
-      if (request != _request) return;
-      await _load(
-        sources.nonNulls.toList(),
-        sources.take(index).nonNulls.length,
-      );
-      if (request != _request) return;
-      _loaded = request;
-      unawaited(play());
-      unawaited(_extend());
-    } on PlayerException {
-      // Already reported through errorStream.
-    } on PlayerInterruptedException {
-      // A newer request took over.
-    } catch (error) {
-      if (request == _request) {
-        _errors.add('Could not play ${selected.title}: $error');
+      for (final attempt in order) {
+        try {
+          final track = await attempt();
+          if (request != _request) return;
+          if (track == null) continue;
+          await _start(request, [...tracks]..[index] = track, index);
+          return;
+        } on PlayerInterruptedException {
+          return; // A newer request took over.
+        } catch (error) {
+          // The song's own failure says more than that of a replacement.
+          problem ??= error;
+        }
+        if (request != _request) return;
       }
+    } finally {
+      if (request == _request) _starting = false;
     }
+    final reason = problem is PlayerException
+        ? 'it is unavailable right now'
+        : problem;
+    _errors.add('Could not play ${selected.title}: $reason');
+  }
+
+  Future<void> _start(int request, List<Track> tracks, int index) async {
+    final selected = tracks[index];
+    // The chosen track must resolve; other unavailable ones just drop out.
+    final sources = await Future.wait([
+      for (final track in tracks)
+        if (identical(track, selected))
+          _source(track, selected: true)
+        else if (_queueable(track))
+          _source(track).then<AudioSource?>((s) => s, onError: (_) => null),
+    ]);
+    if (request != _request) return;
+    await _load(
+      sources.nonNulls.toList(),
+      sources.take(tracks.take(index).where(_queueable).length).nonNulls.length,
+    );
+    if (request != _request) return;
+    _loaded = request;
+    unawaited(play());
+    unawaited(_extend());
   }
 
   /// Puts [tracks] last in the queue, or right after the current song.
   Future<void> addToQueue(List<Track> tracks, {bool next = false}) async {
     if (player.sequence.isEmpty) return playTracks(tracks);
     try {
-      final playable = tracks.where((t) => _providers.has(t.providerId));
+      final playable = tracks.where(_queueable);
       final sources = await Future.wait(
         (playable.isEmpty ? tracks : playable).map(_source),
       );
@@ -190,7 +225,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final request = _request;
     try {
       for (final track in await more()) {
-        if (!_providers.has(track.providerId)) continue;
+        if (!_queueable(track)) continue;
         final source = await _source(track);
         if (request != _request) return;
         // One at a time: the media_kit bridge misplaces songs added together.

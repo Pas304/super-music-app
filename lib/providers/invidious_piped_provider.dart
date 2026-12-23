@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../core/models.dart';
@@ -165,7 +166,10 @@ class InvidiousPipedProvider
           (json[server.piped ? 'audioStreams' : 'adaptiveFormats'] as List)
               .cast<Map<String, dynamic>>()
               .where(
-                (f) => '${f['mimeType'] ?? f['type']}'.startsWith('audio/'),
+                // Safari cannot play every WebM file.
+                (f) => '${f['mimeType'] ?? f['type']}'.startsWith(
+                  kIsWeb ? 'audio/mp4' : 'audio/',
+                ),
               )
               .toList()
             ..sort((a, b) => _bitrate(b).compareTo(_bitrate(a)));
