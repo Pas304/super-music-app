@@ -10,7 +10,7 @@ import 'track_list.dart';
 
 const coverSize = 160.0;
 
-/// "A, B, C and more": who a list is by, most frequent first.
+/// "A, B, C, D": who a list is by, most frequent first.
 String contributors(List<Track> tracks) {
   final counts = <String, int>{};
   for (final track in tracks) {
@@ -18,7 +18,7 @@ String contributors(List<Track> tracks) {
   }
   final artists = counts.keys.toList()
     ..sort((a, b) => counts[b]!.compareTo(counts[a]!));
-  return artists.take(4).join(', ') + (artists.length > 4 ? ' and more' : '');
+  return artists.take(4).join(', ');
 }
 
 /// "12 songs • 1 h 3 min"
@@ -121,11 +121,9 @@ class _CollectionViewState extends State<CollectionView> {
           ),
         ),
         const SizedBox(height: 4),
-        Text(
-          contributors(tracks),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+        DefaultTextStyle.merge(
           style: theme.textTheme.titleMedium,
+          child: ArtistNames(contributors(tracks), wrap: true),
         ),
         const SizedBox(height: 4),
         Text(summary(tracks)),

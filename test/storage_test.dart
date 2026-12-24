@@ -90,9 +90,12 @@ void main() {
     final registry = ProviderRegistry()
       ..register(BrokenProvider())
       ..register(local);
-    final results = registry.search('0%').values;
-    await expectLater(results.first, throwsA(isA<SocketException>()));
-    expect((await results.last).tracks.single.id, '1');
+    final results = registry.search('0%');
+    await expectLater(
+      results[registry['broken']],
+      throwsA(isA<SocketException>()),
+    );
+    expect((await results[local]!).tracks.single.id, '1');
     registry.disabled.add('broken');
     expect(registry.search('0%').keys, [local]);
     expect(() => registry.register(local), throwsArgumentError);

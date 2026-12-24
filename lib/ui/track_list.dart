@@ -142,6 +142,53 @@ class TrackTile extends StatelessWidget {
   );
 }
 
+/// Names as in "A, B", each of which opens that artist's page.
+class ArtistNames extends StatelessWidget {
+  const ArtistNames(this.artists, {super.key, this.wrap = false});
+
+  final String artists;
+
+  /// Takes as many lines as it needs instead of cutting names off.
+  final bool wrap;
+
+  @override
+  Widget build(BuildContext context) {
+    final names = artistNames(artists);
+    Widget link(String name, String separator) => InkWell(
+      onTap: name == 'Unknown artist'
+          ? null
+          : () {
+              // The page is below Now Playing, the queue and the like.
+              Navigator.of(context).popUntil((route) => route.isFirst);
+              AppScope.of(context).openArtist(name);
+            },
+      child: Text(
+        '$name$separator',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+    final links = [
+      for (final (i, name) in names.indexed)
+        link(name, i < names.length - 1 ? ', ' : ''),
+    ];
+    if (wrap) return Wrap(children: links);
+    if (links.length == 1) {
+      // Not wider than the name, so that the rest of a row still plays it.
+      return Align(
+        alignment: Alignment.centerLeft,
+        heightFactor: 1,
+        child: links.single,
+      );
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const NeverScrollableScrollPhysics(),
+      child: Row(children: links),
+    );
+  }
+}
+
 /// The artist's name, after an "E" if the song is explicit.
 class ArtistLine extends StatelessWidget {
   const ArtistLine(this.track, {super.key});
@@ -174,13 +221,7 @@ class ArtistLine extends StatelessWidget {
                 ),
               ),
             ),
-          Expanded(
-            child: Text(
-              track.artist,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
+          Expanded(child: ArtistNames(track.artist)),
         ],
       ),
     );

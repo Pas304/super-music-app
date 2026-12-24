@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
@@ -8,7 +9,8 @@ import 'music_provider.dart';
 
 typedef _Instance = ({Uri base, bool piped});
 
-/// YouTube audio through volunteer-run Piped and Invidious servers.
+/// Songs from YouTube Music's own search, with audio through volunteer-run
+/// Piped and Invidious servers.
 ///
 /// Many of them switch their API off, so nothing here relies on a single one:
 /// the first to answer is kept until it fails, then all are tried again.
@@ -69,20 +71,57 @@ class InvidiousPipedProvider
   @override
   String get id => 'invidious_piped';
   @override
-  String get name => 'YouTube (Piped / Invidious)';
+  String get name => 'YouTube Music';
 
   @override
   Future<List<Track>> search(String query) async {
-    final tracks = await _search((server) async {
-      final rows = server.piped
-          ? (await _get(server, 'search', {'q': query, 'filter': 'music_songs'})
-                as Map)['items']
-          : await _get(server, 'api/v1/search', {'q': query, 'type': 'video'});
-      return _tracks(rows, server);
-    });
-    if (tracks.isNotEmpty) await _requireStreams(tracks.first);
+    final tracks = await _official(query)
+        .catchError((_) => _searchServers(query));
+    // Browsers have YouTube's own player as well.
+    if (!kIsWeb && tracks.isNotEmpty) await _requireStreams(tracks.first);
     return tracks;
   }
+
+  /// The "Songs" of YouTube Music: studio versions that labels delivered.
+  Future<List<Track>> _official(String query) async {
+    if (kIsWeb) {
+      return parseMusicSongs(await getJson(_client, relay({'music': query})));
+    }
+    final response = await _client
+        .post(
+          Uri.https('music.youtube.com', '/youtubei/v1/search', {
+            'prettyPrint': 'false',
+          }),
+          headers: {...agentHeader, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'context': {
+              'client': {
+                'clientName': 'WEB_REMIX',
+                'clientVersion': '1.20240101.01.00',
+                'hl': 'en',
+              },
+            },
+            'query': query,
+            'params': 'EgWKAQIIAWoKEAkQBRAKEAMQBA==',
+          }),
+        )
+        .timeout(const Duration(seconds: 6));
+    if (response.statusCode != 200) {
+      throw ProviderException(
+        'YouTube Music returned ${response.statusCode}',
+        statusCode: response.statusCode,
+      );
+    }
+    return parseMusicSongs(jsonDecode(utf8.decode(response.bodyBytes)));
+  }
+
+  Future<List<Track>> _searchServers(String query) => _search((server) async {
+    final rows = server.piped
+        ? (await _get(server, 'search', {'q': query, 'filter': 'music_songs'})
+              as Map)['items']
+        : await _get(server, 'api/v1/search', {'q': query, 'type': 'video'});
+    return _tracks(rows, server);
+  });
 
   bool get _failedLately {
     final failed = _streamsFailedAt;
@@ -110,28 +149,21 @@ class InvidiousPipedProvider
   @override
   Future<List<Collection>> searchCollections(String query) =>
       _search((server) async {
+        // Invidious only knows channels and playlists, by whoever made them.
+        if (!server.piped) throw const ProviderException('no albums');
         Future<List<Collection>> find(CollectionKind kind) async {
           final artist = kind == CollectionKind.artist;
-          final rows = server.piped
-              ? (await _get(server, 'search', {
-                  'q': query,
-                  'filter': artist ? 'music_artists' : 'music_albums',
-                }) as Map)['items']
-              : await _get(server, 'api/v1/search', {
-                  'q': query,
-                  'type': artist ? 'channel' : 'playlist',
-                });
+          final json = await _get(server, 'search', {
+            'q': query,
+            'filter': artist ? 'music_artists' : 'music_albums',
+          }) as Map;
           return [
-            for (final r in (rows as List).cast<Map<String, dynamic>>().take(4))
+            for (final r in (json['items'] as List).cast<Map>().take(4))
               Collection(
-                // Piped: "/playlist?list=ID" or "/channel/ID".
-                id: server.piped
-                    ? (r['url'] as String).split(RegExp('[/=]')).last
-                    : (artist ? r['authorId'] : r['playlistId']) as String,
+                // "/playlist?list=ID" or "/channel/ID".
+                id: (r['url'] as String).split(RegExp('[/=]')).last,
                 providerId: id,
-                title:
-                    (server.piped ? r['name'] : r[artist ? 'author' : 'title'])
-                        as String,
+                title: r['name'] as String,
                 kind: kind,
               ),
           ];
@@ -164,7 +196,9 @@ class InvidiousPipedProvider
       throw const ProviderException('no public server is answering right now');
     }
     try {
-      return await _resolve(track);
+      return await _resolve(track)
+      // In browsers, YouTube's own player starts sooner than that.
+      .timeout(Duration(seconds: kIsWeb ? 7 : 30));
     } catch (_) {
       // One missing song says nothing about a server that gave others.
       if (_streamer == null) _streamsFailedAt = DateTime.now();
@@ -348,6 +382,75 @@ class InvidiousPipedProvider
       queryParameters: query.isEmpty ? null : query,
     ),
   );
+}
+
+/// The songs in an answer of YouTube Music's search.
+List<Track> parseMusicSongs(Object? json) {
+  final songs = <Track>[];
+  void walk(Object? node) {
+    if (node is List) return node.forEach(walk);
+    if (node is! Map) return;
+    final row = node['musicResponsiveListItemRenderer'];
+    if (row == null) return node.values.forEach(walk);
+    if (row case {
+      'playlistItemData': {'videoId': final String videoId},
+      'flexColumns': [final title, final about, ...],
+    }) {
+      List<Map> runs(Object? column) => switch (column) {
+        {
+          'musicResponsiveListItemFlexColumnRenderer': {
+            'text': {'runs': final List<dynamic> runs},
+          },
+        } =>
+          runs.cast<Map>(),
+        _ => const [],
+      };
+      // "Artist, Artist • Album • 3:44", with links on artists and album.
+      final parts = runs(about);
+      Iterable<String> linked(String prefix) => parts
+          .where(
+            (r) => switch (r['navigationEndpoint']) {
+              {'browseEndpoint': {'browseId': final String id}} =>
+                id.startsWith(prefix),
+              _ => false,
+            },
+          )
+          .map((r) => '${r['text']}');
+      final name = runs(title).map((r) => r['text']).join();
+      final artists = linked('UC').join(', ');
+      final time = RegExp(r'^(?:(\d+):)?(\d+):(\d\d)$')
+          .firstMatch('${parts.lastOrNull?['text']}');
+      if (name.isEmpty || time == null) return;
+      songs.add(
+        Track(
+          id: 'invidious_piped:$videoId',
+          providerId: 'invidious_piped',
+          title: name,
+          artist: artists.isEmpty ? '${parts.first['text']}' : artists,
+          album: linked('MPRE').firstOrNull ?? 'YouTube Music',
+          duration: Duration(
+            hours: int.parse(time[1] ?? '0'),
+            minutes: int.parse(time[2]!),
+            seconds: int.parse(time[3]!),
+          ),
+          uri: videoId,
+          art: switch (row['thumbnail']) {
+            {
+              'musicThumbnailRenderer': {
+                'thumbnail': {'thumbnails': [..., {'url': final String url}]},
+              },
+            } =>
+              url,
+            _ => null,
+          },
+          official: true,
+        ),
+      );
+    }
+  }
+
+  walk(json);
+  return songs;
 }
 
 final _noise = RegExp(

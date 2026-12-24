@@ -1,9 +1,12 @@
-// Lets the web version reach SoundCloud, which refuses requests from browsers.
+// Lets the web version reach services that refuse requests from browsers.
 //   /api/proxy?path=search/tracks&q=…   the few API calls that the app makes
 //   /api/proxy?stream=<track id>        the audio, with byte ranges
+//   /api/proxy?music=<query>            songs on YouTube Music
+//   /api/proxy?deezer=artist/1/top      Deezer's public catalogue
 // It fetches nothing else, so that it cannot be used to reach other sites.
 const API = 'https://api-v2.soundcloud.com/';
 const PATHS = /^(search\/tracks|tracks\/\d+(\/related)?)$/;
+const DEEZER = /^(search(\/artist)?|artist\/\d+\/(top|albums)|album\/\d+\/tracks)$/;
 const CHUNK = 1 << 20;
 
 class HttpError extends Error {
@@ -13,8 +16,9 @@ class HttpError extends Error {
   }
 }
 
-async function get(url, headers = {}) {
+async function get(url, headers = {}, init = {}) {
   const response = await fetch(url, {
+    ...init,
     headers: { 'User-Agent': 'FlutterMusicPlayer/0.1', ...headers },
     signal: AbortSignal.timeout(15000),
   });
@@ -188,20 +192,43 @@ async function stream(req, res, id, light) {
   res.end(body);
 }
 
+async function searchMusic(query) {
+  const body = JSON.stringify({
+    context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20240101.01.00', hl: 'en' } },
+    query,
+    params: 'EgWKAQIIAWoKEAkQBRAKEAMQBA==', // Songs only.
+  });
+  const url = 'https://music.youtube.com/youtubei/v1/search?prettyPrint=false';
+  return (await get(url, { 'Content-Type': 'application/json' }, { method: 'POST', body })).json();
+}
+
+async function searchDeezer(path, query) {
+  if (!DEEZER.test(path)) throw new HttpError(400, 'unknown request');
+  return (await get(`https://api.deezer.com/${path}?${new URLSearchParams(query)}`)).json();
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Range');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   if (req.method === 'OPTIONS') return res.writeHead(204).end();
   const query = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams);
-  const { path, stream: id, light, ...rest } = query;
+  const { path, stream: id, light, music, deezer, ...rest } = query;
   try {
     if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'only GET is allowed');
     if (/^\d+$/.test(id ?? '')) return await stream(req, res, id, light === '1');
-    if (!PATHS.test(path ?? '')) throw new HttpError(400, 'unknown request');
-    const body = JSON.stringify(await api(path, rest));
+    let answer;
+    let keep = 86400;
+    if (music) answer = await searchMusic(music);
+    else if (deezer) answer = await searchDeezer(deezer, rest);
+    else if (PATHS.test(path ?? '')) {
+      answer = await api(path, rest);
+      keep = 300;
+    } else throw new HttpError(400, 'unknown request');
+    const body = JSON.stringify(answer);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 's-maxage=300');
+    // Deezer's "too many requests" comes as a normal answer.
+    res.setHeader('Cache-Control', answer.error ? 'no-store' : `s-maxage=${keep}`);
     res.end(body);
   } catch (error) {
     if (res.headersSent) return res.destroy();

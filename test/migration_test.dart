@@ -122,7 +122,8 @@ void main() {
     final local = LocalProvider(db, root: '', artDir: '');
     final providers = ProviderRegistry()
       ..register(local)
-      ..register(source);
+      ..register(source)
+      ..disabled.add(AppController.youTube);
     final app = AppController(
       db: db,
       providers: providers,

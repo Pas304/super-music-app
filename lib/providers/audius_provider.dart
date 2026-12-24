@@ -104,6 +104,7 @@ class AudiusProvider
           duration: Duration(seconds: (t['duration'] as num?)?.round() ?? 0),
           uri: t['id'] as String,
           art: _art(t['artwork']),
+          official: (t['user'] as Map?)?['is_verified'] == true,
         ),
   ];
 

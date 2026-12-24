@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
+import 'artist_page.dart';
 import 'equalizer_page.dart';
 import 'home_page.dart';
 import 'library_page.dart';
@@ -57,7 +58,10 @@ class _AppShellState extends State<AppShell> {
     super.dispose();
   }
 
-  void _select(int index) => setState(() => _index = index);
+  void _select(int index) {
+    AppScope.of(context).openArtist(null);
+    setState(() => _index = index);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -69,11 +73,16 @@ class _AppShellState extends State<AppShell> {
       child: RefreshIndicator(
         onRefresh: app.cloud.sync,
         child: IndexedStack(
-          index: _index,
+          index: app.artist == null ? _index : _destinations.length,
           children: [
             for (final (i, d) in _destinations.indexed)
               // A hidden page should not keep animating.
-              TickerMode(enabled: i == _index, child: d.page),
+              TickerMode(
+                enabled: i == _index && app.artist == null,
+                child: d.page,
+              ),
+            if (app.artist case final name?)
+              ArtistPage(name, key: ValueKey(name)),
           ],
         ),
       ),

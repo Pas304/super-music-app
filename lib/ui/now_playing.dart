@@ -178,11 +178,7 @@ class KaraokeScreen extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  subtitle: Text(
-                    track?.artist ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  subtitle: ArtistNames(track?.artist ?? ''),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [

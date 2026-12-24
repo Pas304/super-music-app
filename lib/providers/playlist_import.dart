@@ -353,7 +353,8 @@ List<ImportedSong> _parseM3u(String text) {
 /// Finds each song on the enabled sources. The result lines up with [songs];
 /// null means no source has it. Calls [onProgress] after every song, and stops
 /// early once [cancelled] returns true. [unsure] receives the songs that were
-/// not found while a source was failing.
+/// not found while a source was failing. An official release beats any other
+/// upload; with [officialOnly], others do not count at all.
 Future<List<Track?>> matchSongs(
   ProviderRegistry providers,
   List<ImportedSong> songs, {
@@ -361,6 +362,7 @@ Future<List<Track?>> matchSongs(
   required bool Function() cancelled,
   Duration retryDelay = const Duration(seconds: 2),
   Set<int>? unsure,
+  bool officialOnly = false,
 }) async {
   final found = List<Track?>.filled(songs.length, null);
   final failures = <MusicProvider, int>{};
@@ -416,9 +418,11 @@ Future<List<Track?>> matchSongs(
             final score = broad
                 ? broadScore(song, track)
                 : matchScore(song, track);
-            if (score != null && (best == null || score < best.$2)) {
-              best = (track, score);
-            }
+            if (score == null) continue;
+            final official = track.official || track.providerId == 'local';
+            if (officialOnly && !official) continue;
+            final rank = official ? score : score + 1000;
+            if (best == null || rank < best.$2) best = (track, rank);
           }
           if ((failures[provider] ?? 0) > 0) uncertain.add(index);
           if (best != null && best.$2 <= 5) break;
@@ -467,7 +471,14 @@ Track asImported(ImportedSong song, Track track) => track.providerId == 'local'
 const _versions = {
   'live', 'cover', 'covers', 'remix', 'karaoke', 'instrumental', 'acoustic', //
   'sped', 'slowed', 'reverb', 'nightcore', '8d', 'reaction', 'tutorial',
-  'tribute', 'mashup', 'react', 'reacts', 'reacting',
+  'podcast',
+  'speech',
+  'motivational',
+  'tribute',
+  'mashup',
+  'react',
+  'reacts',
+  'reacting',
   'lesson',
   'lessons',
   'interview',
@@ -478,6 +489,22 @@ const _versions = {
   'loop',
   'hour',
 };
+
+/// Never what somebody looks for, unless they say so.
+const _unwanted = {
+  'remix', 'remixes', 'mashup', 'mashups', 'slowed', 'reverb', 'sped', //
+  'podcast', 'podcasts', 'speech', 'speeches', 'motivational', 'cover',
+  'covers', 'karaoke',
+};
+
+/// Whether the title or uploader of [track] gives away a remix, a cover, a
+/// podcast or the like that [wanted] does not mention.
+bool isUnwanted(Track track, String wanted) => {
+  ..._words(track.title),
+  ..._words(track.artist),
+}.intersection(_unwanted).difference(_words(wanted)).isNotEmpty;
+
+bool sameArtist(String a, String b) => setEquals(_words(a), _words(b));
 
 /// Marks someone else's version, but only in an upload's title: a playlist may
 /// ask for a "Radio Edit" that the upload does not mention.
@@ -522,7 +549,8 @@ bool isPlainVersion(Track track) =>
 bool _otherVersion(ImportedSong song, Track track) {
   final wanted = {..._words(song.title), ..._words(song.artist)};
   final foundTitle = _words(track.title);
-  return foundTitle
+  return isUnwanted(track, '${song.title} ${song.artist}') ||
+      foundTitle
           .difference(wanted)
           .any((w) => _versions.contains(w) || _remakes.contains(w)) ||
       _words(song.title)
@@ -545,7 +573,7 @@ int? broadScore(ImportedSong song, Track track) {
     final found = {..._words(track.title), ..._words(track.artist)};
     // Joined, so that "AdeleVEVO" counts as Adele.
     final text = found.join(' ');
-    final hasArtist = song.artist.split(RegExp('[,;]')).map(_words).any((a) {
+    final hasArtist = artistNames(song.artist).map(_words).any((a) {
       return a.isNotEmpty && a.every(text.contains);
     });
     final title = _words(song.title).difference(_filler);
@@ -575,8 +603,21 @@ String coreTitle(String title) {
   return core.isEmpty ? title : core;
 }
 
-String firstArtist(String artists) =>
-    artists.split(RegExp('[,;]')).first.trim();
+/// The names in "A, B; C".
+/// shortcut: only the two best-known names with a comma stay whole, add others
+/// as they turn up.
+List<String> artistNames(String artists) => artists
+    .split(
+      RegExp(
+        r'[,;](?!\s*(?:the creator\b|wind (?:&|and) fire\b))',
+        caseSensitive: false,
+      ),
+    )
+    .map((name) => name.trim())
+    .where((name) => name.isNotEmpty)
+    .toList();
+
+String firstArtist(String artists) => artistNames(artists).firstOrNull ?? '';
 
 String _longestWord(String title) => RegExp(r'[\p{L}\p{N}]+', unicode: true)
     .allMatches(coreTitle(title))

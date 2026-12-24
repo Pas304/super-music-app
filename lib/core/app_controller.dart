@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../audio/equalizer.dart';
 import '../audio/player_handler.dart';
 import '../lyrics/lyrics.dart';
+import '../providers/artist_catalog.dart';
 import '../providers/cover_art.dart';
 import '../providers/local_provider.dart';
 import '../providers/music_provider.dart';
@@ -88,6 +89,14 @@ class AppController extends ChangeNotifier {
   /// How far [leaveYouTube] is; null when it is not running.
   ({int done, int total})? migration;
 
+  /// Whose page is open over the others, if any.
+  String? artist;
+
+  void openArtist(String? name) {
+    artist = name;
+    notifyListeners();
+  }
+
   int get youTubeSongs => _taste.where((t) => t.providerId == youTube).length;
 
   bool isOffline(Track track) => _libraryIds.contains(track.id);
@@ -99,7 +108,7 @@ class AppController extends ChangeNotifier {
     final disabled = await db.setting('disabled_sources');
     providers.disabled.addAll(
       disabled == null
-          ? const [youTube]
+          ? const []
           : (jsonDecode(disabled) as List).cast<String>(),
     );
     _applyDataSaver(await db.setting('data_saver') == 'true');
@@ -206,12 +215,15 @@ class AppController extends ChangeNotifier {
   }
 
   /// Plays [seed] and then, without end, songs like it.
-  Future<void> startStation(Track seed) async {
+  Future<void> startStation(Track seed) => playMix([seed]);
+
+  /// Plays [seeds] mixed with songs like them, without end.
+  Future<void> playMix(List<Track> seeds) async {
     final station = Wave(
       providers,
-      taste: [seed],
+      taste: seeds,
       likedIds: const {},
-      allows: (track) => track.id == seed.id || recommends(track),
+      allows: (track) => seeds.contains(track) || recommends(track),
     );
     await player.playTracks(await station.next(), more: station.next);
   }
@@ -219,9 +231,8 @@ class AppController extends ChangeNotifier {
   /// Whether mixes, My Wave and stations may pick [track].
   bool recommends(Track track) =>
       !blockedSongs.contains(songKey(track)) &&
-      !track.artist
-          .split(RegExp('[,;]'))
-          .any((name) => blockedArtists.contains(name.trim().toLowerCase()));
+      !artistNames(track.artist)
+          .any((name) => blockedArtists.contains(name.toLowerCase()));
 
   Future<void> toggleBlockedSong(Track track) =>
       _toggleBlocked('blocked_songs', blockedSongs, songKey(track));
@@ -307,6 +318,8 @@ class AppController extends ChangeNotifier {
       retryDelay: Duration.zero,
     )).single;
     if (match == null || match.id == track.id) return null;
+    // Good enough for now, but the library keeps the official one.
+    if (track.providerId == youTube && !match.official) return match;
     if (await db.replaceTrack(track.id, match)) {
       if (release != null) await covers.save(match.id, release);
       await refreshPlaylists();
@@ -368,6 +381,7 @@ class AppController extends ChangeNotifier {
           onProgress: (_, _) {},
           cancelled: () => false,
           unsure: unsure,
+          officialOnly: !providers.disabled.contains(youTube),
           retryDelay: retryDelay,
         );
         for (final (i, track) in batch.indexed) {
@@ -391,6 +405,38 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     }
     return moved;
+  }
+
+  /// The songs of a catalogue that a source has, under their official covers.
+  Future<List<Track>> playable(List<CatalogSong> songs) async {
+    final found = await matchSongs(
+      providers,
+      [for (final (song, _) in songs) song],
+      onProgress: (_, _) {},
+      cancelled: () => false,
+      retryDelay: Duration.zero,
+    );
+    final tracks = <String, Track>{};
+    for (final (i, track) in found.indexed) {
+      if (track == null || tracks.containsKey(track.id)) continue;
+      tracks[track.id] = track;
+      if (track.providerId != 'local') {
+        await covers.save(track.id, songs[i].$2);
+      }
+    }
+    return tracks.values.toList();
+  }
+
+  /// For artists that the catalogue lacks: what the sources have by [name].
+  Future<List<Track>> uploadsBy(String name) async {
+    final results = await Future.wait([
+      for (final result in providers.search(name).values)
+        result.then((r) => r.tracks, onError: (_) => const <Track>[]),
+    ]);
+    return [
+      for (final track in results.expand((tracks) => tracks))
+        if (artistNames(track.artist).any((a) => sameArtist(a, name))) track,
+    ].take(20).toList();
   }
 
   Future<void> setSourceEnabled(MusicProvider source, bool enabled) async {

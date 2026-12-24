@@ -63,7 +63,9 @@ class CoverArt extends ChangeNotifier {
       _waiting.add(track);
       if (_workers < 2) unawaited(_work());
     }
-    return _known[track.id]?.art ?? art;
+    return _known[track.id]?.art ??
+        // Whatever picture the uploader chose.
+        (art != null && art.contains('.sndcdn.com/') ? null : art);
   }
 
   Future<void> _work() async {
@@ -97,9 +99,11 @@ class CoverArt extends ChangeNotifier {
   /// The official release of [song].
   Future<Release?> find(ImportedSong song) async {
     final query = '${firstArtist(song.artist)} ${coreTitle(song.title)}'.trim();
-    // Deezer refuses requests from browsers.
-    return _best(song, kIsWeb ? const [] : await _deezer(query)) ??
-        _best(song, await _apple(query));
+    // Browsers reach Apple directly, but Deezer only through a relay.
+    for (final source in kIsWeb ? [_apple, _deezer] : [_deezer, _apple]) {
+      if (_best(song, await source(query)) case final release?) return release;
+    }
+    return null;
   }
 
   Release? _best(ImportedSong song, List<(Track, Release)> found) {
@@ -113,11 +117,11 @@ class CoverArt extends ChangeNotifier {
     return best?.$1;
   }
 
-  Future<List<(Track, Release)>> _deezer(String query) async {
-    final uri = Uri.https('api.deezer.com', '/search', {
-      'q': query,
-      'limit': '5',
-    });
+  /// The `data` rows of an answer from Deezer's public catalogue.
+  Future<List<Map>> deezer(String path, Map<String, String> query) async {
+    final uri = kIsWeb
+        ? relay({...query, 'deezer': path})
+        : Uri.https('api.deezer.com', '/$path', query);
     for (var attempt = 0; ; attempt++) {
       final json = await getJson(_client, uri) as Map;
       // Its "too many requests" (50 in 5 seconds) comes as a normal answer.
@@ -126,25 +130,15 @@ class CoverArt extends ChangeNotifier {
         await Future<void>.delayed(busyDelay);
         continue;
       }
-      return [
-        for (final song in (json['data'] as List? ?? const []).cast<Map>())
-          if (song
-              case {
-                'title': final String title,
-                'duration': final int seconds,
-                'artist': {'name': final String artist},
-                'album': {'cover_xl': final String art},
-              }
-              when art.isNotEmpty && !art.contains('/cover//'))
-            _found(title, artist, (
-              art: art,
-              explicit: song['explicit_lyrics'] == true,
-              link: song['link'] as String?,
-              duration: Duration(seconds: seconds),
-            )),
-      ];
+      return (json['data'] as List? ?? const []).cast<Map>();
     }
   }
+
+  Future<List<(Track, Release)>> _deezer(String query) async => [
+    for (final row in await deezer('search', {'q': query, 'limit': '5'}))
+      if (deezerSong(row) case (final song, final release)?)
+        _found(song.title, song.artist, release),
+  ];
 
   Future<List<(Track, Release)>> _apple(String query) async {
     final json = await getJson(
@@ -187,6 +181,39 @@ class CoverArt extends ChangeNotifier {
   );
 }
 
+/// A song in Deezer's catalogue; null if it lacks a cover. The songs of an album
+/// come without one, so pass its [cover].
+(ImportedSong, Release)? deezerSong(Map row, {String? cover}) {
+  final art = cover ?? (row['album'] as Map?)?['cover_xl'];
+  if (row
+      case {
+        'title': final String title,
+        'duration': final int seconds,
+        'artist': {'name': final String artist},
+      }
+      when art is String && art.isNotEmpty && !art.contains('/cover//')) {
+    final artists = [
+      for (final a in (row['contributors'] as List? ?? const []).cast<Map>())
+        '${a['name']}',
+    ];
+    final duration = Duration(seconds: seconds);
+    return (
+      (
+        title: title,
+        artist: artists.isEmpty ? artist : artists.join(', '),
+        duration: duration,
+      ),
+      (
+        art: art,
+        explicit: row['explicit_lyrics'] == true,
+        link: row['link'] as String?,
+        duration: duration,
+      ),
+    );
+  }
+  return null;
+}
+
 /// [url] in a size that is sharp at [pixels] wide. A full-size cover is half a
 /// megabyte, too much for every row of a list.
 String sizedCover(String url, int pixels) {
@@ -201,8 +228,8 @@ String sizedCover(String url, int pixels) {
   if (url.contains('.mzstatic.com/')) {
     return url.replaceFirst(RegExp(r'\d+x\d+bb'), '${size}x${size}bb');
   }
-  if (url.contains('.sndcdn.com/')) {
-    return pixels <= 300 ? url : url.replaceFirst('-t300x300.', '-t500x500.');
+  if (url.contains('.googleusercontent.com/')) {
+    return url.replaceFirst(RegExp(r'=w\d+-h\d+'), '=w$size-h$size');
   }
   if (url.contains('scdn.co/image/')) {
     return url.replaceFirst(

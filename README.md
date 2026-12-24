@@ -27,20 +27,28 @@ On Windows, turn on Developer Mode first (`start ms-settings:developers`): Flutt
 
 Switch each one on or off in Settings. Songs are searched and matched in this order, after your own files.
 
+Studio versions win: a match from YouTube Music or a verified artist's upload is taken before anybody else's upload,
+which is only used if it has the album's length. Remixes, mashups, slowed, sped up, covers, karaoke, podcasts and
+speeches are left out unless you ask for them by name.
+
 | Source | Needs | Notes |
 | --- | --- | --- |
 | SoundCloud | Nothing | Uses the website's own API, which its terms do not allow and which can change. Many official releases are previews or encrypted there and are left out |
 | Audius | Nothing | Music uploaded by its artists |
-| YouTube (Piped / Invidious) | Nothing, or your own server | Off at first. Depends on volunteer servers, many of which refuse audio. YouTube's terms do not allow it |
+| YouTube Music | Nothing, or your own Piped / Invidious server | Searches YouTube Music's songs through its website's own API, which can change. The sound comes from volunteer servers, many of which refuse. YouTube's terms do not allow it |
 
 Songs you play or download are kept for offline use, up to the limit in Settings (2 GB at first).
 Past it, the least recently played are removed.
 
-**Leaving YouTube.** While YouTube is off, songs saved from it are moved to SoundCloud or Audius when the app
+**Leaving YouTube.** If you switch YouTube Music off, songs saved from it are moved to SoundCloud or Audius when the app
 starts, if one of them has the same recording at the album's length. The rest keep playing from YouTube; Settings has
 a button to look for them again.
 
 **Covers** come from Deezer's and Apple's public catalogues, which get the title and artist of the songs on screen.
+Pictures of SoundCloud uploaders are never shown.
+
+**Artist pages.** Click an artist's name anywhere for their photo, top tracks, albums and **Play Artist Mix**. They come
+from Deezer; for an artist it does not know, the page lists what the sources have.
 
 **Data Saver** (Settings) picks light streams, 96 kbps AAC on SoundCloud and up to about 128 kbps on YouTube.
 It loads only the next song ahead and never fetches a song twice; a song you pick by hand is not saved.
@@ -123,8 +131,8 @@ choose Share > "Add to Home Screen" to get a full-screen app with its own icon.
 
 A browser allows less than the apps do:
 
-- SoundCloud and Audius songs play. SoundCloud refuses requests from other websites, so they go through `api/proxy.js`,
-  which Vercel runs. Anyone who knows the address can use it, and what it passes on counts towards your Vercel limits.
+- SoundCloud and Audius songs play. SoundCloud, YouTube Music's search and Deezer refuse requests from other websites,
+  so they go through `api/proxy.js`, which Vercel runs. Anyone who knows the address can use it, and what it passes on counts towards your Vercel limits.
 - Songs from YouTube play through the public Piped and Invidious servers, which often refuse. The app asks them for the
   next song while the current one plays. Your own server can be set in Settings; it needs HTTPS and has to allow other
   websites. Without an answer, the app looks for the song on SoundCloud and Audius and keeps what it finds;

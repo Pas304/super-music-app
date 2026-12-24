@@ -205,7 +205,9 @@ class _SearchPageState extends State<SearchPage> {
                           : Icons.album,
                     ),
                     label: Text(collection.title),
-                    onPressed: () => _show(provider, collection),
+                    onPressed: () => collection.kind == CollectionKind.artist
+                        ? AppScope.of(context).openArtist(collection.title)
+                        : _show(provider, collection),
                   ),
               ],
             ),

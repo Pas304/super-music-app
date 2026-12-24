@@ -154,6 +154,21 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('Found x'), findsOneWidget);
+
+      await tester.tap(find.textContaining('far too long').last);
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Play Artist Mix'), findsOneWidget);
+      expect(find.text('Top tracks'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Back'));
+      await tester.pump();
+      expect(find.text('Play Artist Mix'), findsNothing);
+
       await tester.tap(find.text('An album x'));
       await tester.pump();
       await tester.pump();

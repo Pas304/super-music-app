@@ -62,3 +62,33 @@ test('joins the pieces of a song and answers byte ranges', async (t) => {
   assert.equal(await location('AppleWebKit/537 Chrome/120.0 Safari/537'), null);
   assert.equal(await location('Gecko/20100101 Firefox/140.0'), null);
 });
+
+test('relays only the catalogue lookups that the app makes', async (t) => {
+  const songcloud = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.hostname === '127.0.0.1') return real(input, init);
+    asked.push([init.method ?? 'GET', url.hostname + url.pathname + url.search, init.body]);
+    return Response.json(url.pathname.endsWith('/top') ? { error: { code: 4 } } : { data: [] });
+  };
+  const server = http.createServer(proxy).listen(0, '127.0.0.1');
+  t.after(() => {
+    server.close();
+    globalThis.fetch = songcloud;
+  });
+  await new Promise((r) => server.once('listening', r));
+  const ask = (query) => fetch(`http://127.0.0.1:${server.address().port}/api/proxy?${query}`);
+
+  const search = await ask('deezer=search/artist&q=a%26b&limit=10');
+  assert.equal(search.headers.get('cache-control'), 's-maxage=86400');
+  assert.equal(asked[0][1], 'api.deezer.com/search/artist?q=a%26b&limit=10');
+  assert.equal((await ask('deezer=artist/1/top')).headers.get('cache-control'), 'no-store');
+  await ask('music=loser');
+  assert.equal(asked[2][0], 'POST');
+  assert.equal(JSON.parse(asked[2][2]).query, 'loser');
+  for (const path of ['user/me', 'artist/1/../../user/me', '//example.com/search']) {
+    assert.equal((await ask(`deezer=${encodeURIComponent(path)}`)).status, 400);
+  }
+  assert.equal(asked.length, 3);
+});

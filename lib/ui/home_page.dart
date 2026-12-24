@@ -77,7 +77,7 @@ class _HomePageState extends State<HomePage> {
       );
     }
     final app = AppScope.of(context);
-    Widget songCard(List<Track> tracks, int i) => _Card(
+    Widget songCard(List<Track> tracks, int i) => CoverCard(
       art: Artwork(track: tracks[i], size: _cover),
       title: tracks[i].title,
       subtitle: tracks[i].artist,
@@ -93,12 +93,13 @@ class _HomePageState extends State<HomePage> {
           padding: EdgeInsets.symmetric(horizontal: 8),
           child: _WaveCard(),
         ),
-        _Row('Your daily mixes', [
+        CardRow('Your daily mixes', [
           for (final mix in app.mixes)
-            _Card(
+            CoverCard(
               art: _MixCover(mix),
               title: 'Mix ${mix.number}',
               subtitle: mix.label,
+              byArtists: mix.genre == null,
               onOpen: () => _show(
                 'Mix ${mix.number}',
                 _MixCover(mix),
@@ -109,14 +110,15 @@ class _HomePageState extends State<HomePage> {
             ),
         ]),
         if (app.recent.isNotEmpty || app.playlists.isNotEmpty)
-          _Row('Jump back in', [
+          CardRow('Jump back in', [
             for (final i in Iterable<int>.generate(app.recent.length))
               songCard(app.recent, i),
             for (final playlist in app.playlists)
-              _Card(
+              CoverCard(
                 art: PlaylistCover(playlist.art, size: _cover),
                 title: playlist.name,
                 subtitle: 'Playlist',
+                byArtists: false,
                 onOpen: () => _show(
                   playlist.name,
                   PlaylistCover(playlist.art, size: _cover),
@@ -128,7 +130,7 @@ class _HomePageState extends State<HomePage> {
         _loading(
           'Top albums',
           _albums,
-          (albums, i) => _Card(
+          (albums, i) => CoverCard(
             art: PlaylistCover(albums[i].art, size: _cover),
             title: albums[i].title,
             subtitle: albums[i].artist,
@@ -155,18 +157,18 @@ class _HomePageState extends State<HomePage> {
     future: items,
     builder: (context, snapshot) {
       if (snapshot.connectionState != ConnectionState.done) {
-        return _Row(title, const [], message: 'Loading…');
+        return CardRow(title, const [], message: 'Loading…');
       }
       final items = snapshot.data;
       if (items == null) {
-        return _Row(
+        return CardRow(
           title,
           const [],
           message: 'Unavailable: ${describeError(snapshot.error)}',
         );
       }
       if (items.isEmpty) return const SizedBox.shrink();
-      return _Row(title, [
+      return CardRow(title, [
         for (var i = 0; i < items.length; i++) card(items, i),
       ]);
     },
@@ -174,18 +176,18 @@ class _HomePageState extends State<HomePage> {
 }
 
 /// A heading over cards that scroll sideways, by drag, trackpad or arrows.
-class _Row extends StatefulWidget {
-  const _Row(this.title, this.cards, {this.message});
+class CardRow extends StatefulWidget {
+  const CardRow(this.title, this.cards, {super.key, this.message});
 
   final String title;
   final List<Widget> cards;
   final String? message;
 
   @override
-  State<_Row> createState() => _RowState();
+  State<CardRow> createState() => _CardRowState();
 }
 
-class _RowState extends State<_Row> {
+class _CardRowState extends State<CardRow> {
   final _scroll = ScrollController();
 
   @override
@@ -255,14 +257,17 @@ class _RowState extends State<_Row> {
   );
 }
 
-class _Card extends StatefulWidget {
-  const _Card({
+/// A cover over a title and who it is by.
+class CoverCard extends StatefulWidget {
+  const CoverCard({
+    super.key,
     required this.art,
     required this.title,
     required this.subtitle,
     required this.onOpen,
     required this.onPlay,
     this.onAdd,
+    this.byArtists = true,
   });
 
   final Widget art;
@@ -272,11 +277,14 @@ class _Card extends StatefulWidget {
   final VoidCallback onPlay;
   final VoidCallback? onAdd;
 
+  /// Whether [subtitle] lists artists, whose pages it then opens.
+  final bool byArtists;
+
   @override
-  State<_Card> createState() => _CardState();
+  State<CoverCard> createState() => _CoverCardState();
 }
 
-class _CardState extends State<_Card> {
+class _CoverCardState extends State<CoverCard> {
   bool _hovered = false;
   bool _focused = false;
 
@@ -338,11 +346,15 @@ class _CardState extends State<_Card> {
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleSmall,
                   ),
-                  Text(
-                    widget.subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  DefaultTextStyle.merge(
                     style: theme.textTheme.bodySmall,
+                    child: widget.byArtists
+                        ? ArtistNames(widget.subtitle)
+                        : Text(
+                            widget.subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                   ),
                 ],
               ),

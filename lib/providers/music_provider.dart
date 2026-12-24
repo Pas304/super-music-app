@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../core/models.dart';
+import 'playlist_import.dart' show isUnwanted;
 
 /// A source of music. Implement this and pass it to [ProviderRegistry.register]
 /// to add one; nothing else in the app needs to change. The interfaces below
@@ -76,6 +77,10 @@ const userAgent = 'FlutterMusicPlayer/0.1';
 /// each server for leave to change it.
 const agentHeader = kIsWeb ? <String, String>{} : {'User-Agent': userAgent};
 
+/// `api/proxy.js` on the web version's own server, for what refuses browsers.
+Uri relay(Map<String, String> query) =>
+    Uri.base.resolve('/api/proxy').replace(queryParameters: query);
+
 Future<Object?> getJson(
   http.Client client,
   Uri uri, {
@@ -132,9 +137,15 @@ class ProviderRegistry {
       all.where((provider) => !disabled.contains(provider.id));
 
   /// One future per enabled provider, so a slow or failing one holds nobody up.
-  Map<MusicProvider, Future<ProviderResult>> search(String query) => {
-    for (final provider in enabled) provider: _guard(_search(provider, query)),
-  };
+  /// The user's own files come first, then studio versions, then uploads.
+  Map<MusicProvider, Future<ProviderResult>> search(String query) {
+    const first = ['invidious_piped', 'local'];
+    final sources = enabled.toList()
+      ..sort((a, b) => first.indexOf(b.id).compareTo(first.indexOf(a.id)));
+    return {
+      for (final source in sources) source: _guard(_search(source, query)),
+    };
+  }
 
   Map<MusicProvider, Future<ProviderResult>> discover() => {
     for (final provider in enabled)
@@ -150,10 +161,20 @@ class ProviderRegistry {
     final collections = provider is CollectionProvider
         ? (provider as CollectionProvider)
               .searchCollections(query)
+              // Extras: not worth holding up the songs.
+              .timeout(const Duration(seconds: 6))
               .catchError((_) => const <Collection>[])
         : Future.value(const <Collection>[]);
+    final tracks = await provider.search(query);
     return (
-      tracks: await provider.search(query),
+      tracks: const {'soundcloud', 'invidious_piped'}.contains(provider.id)
+          ? [
+              for (final official in [true, false])
+                for (final track in tracks)
+                  if (track.official == official && !isUnwanted(track, query))
+                    track,
+            ]
+          : tracks,
       collections: await collections,
     );
   }

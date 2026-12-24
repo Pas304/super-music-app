@@ -8,6 +8,7 @@ class Track {
     this.album = 'Unknown album',
     this.duration,
     this.art,
+    this.official = false,
   });
 
   /// Globally unique; providers prefix it with their own id.
@@ -23,6 +24,9 @@ class Track {
 
   /// An http(s) URL, or a file name inside the app's art folder.
   final String? art;
+
+  /// The artist's or label's own release. Only known in search results.
+  final bool official;
 
   Map<String, Object?> toRow() => {
     'id': id,

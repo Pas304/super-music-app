@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
+import 'track_list.dart';
 import 'youtube_stub.dart' if (dart.library.js_interop) 'youtube_web.dart';
 
 /// YouTube's own player, for songs that no other source has. Its terms want it
@@ -27,7 +28,7 @@ class VideoPanel extends StatelessWidget {
                       ListTile(
                         dense: true,
                         title: Text(track.title, maxLines: 1),
-                        subtitle: Text(track.artist, maxLines: 1),
+                        subtitle: ArtistNames(track.artist),
                         trailing: IconButton(
                           tooltip: 'Close video',
                           icon: const Icon(Icons.close),

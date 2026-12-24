@@ -38,7 +38,7 @@ class SoundCloudProvider
   @override
   Future<Uri> resolve(Track track) async {
     if (kIsWeb) {
-      return _proxy({'stream': track.uri, if (dataSaver) 'light': '1'});
+      return relay({'stream': track.uri, if (dataSaver) 'light': '1'});
     }
     final json = await _get('tracks/${track.uri}');
     final streams = _streams(json);
@@ -61,9 +61,6 @@ class SoundCloudProvider
     return Uri.parse(link['url'] as String);
   }
 
-  static Uri _proxy(Map<String, String> query) =>
-      Uri.base.resolve('/api/proxy').replace(queryParameters: query);
-
   List<Track> _tracks(Map<String, dynamic> json) => [
     for (final t in (json['collection'] as List).cast<Map<String, dynamic>>())
       if (_streams(t).isNotEmpty) _track(t),
@@ -78,6 +75,7 @@ class SoundCloudProvider
       t['title'] as String,
       text(release?['artist']) ?? text(user?['username']) ?? '',
     );
+    final uploader = text(user?['username']);
     return Track(
       id: '$id:${t['id']}',
       providerId: id,
@@ -90,6 +88,11 @@ class SoundCloudProvider
         '-large.',
         '-t300x300.',
       ),
+      // Verified people also upload songs by others.
+      official:
+          user?['verified'] == true &&
+          uploader != null &&
+          song.artist.toLowerCase().contains(uploader.toLowerCase()),
     );
   }
 
@@ -113,7 +116,7 @@ class SoundCloudProvider
     Map<String, String> query = const {},
   ]) async {
     if (kIsWeb) {
-      return await getJson(_client, _proxy({...query, 'path': path}))
+      return await getJson(_client, relay({...query, 'path': path}))
           as Map<String, dynamic>;
     }
     Future<Object?> ask() async => getJson(

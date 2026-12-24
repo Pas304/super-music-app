@@ -252,10 +252,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     if (request != _request) return;
     Future<Track?> elsewhere() async => findElsewhere?.call(selected);
     final attempts = [() async => selected, elsewhere];
-    // Public YouTube servers are unreliable, so there they come last.
-    final order = _queueable(selected) && !_isLate(selected)
-        ? attempts
-        : attempts.reversed;
+    final order = _queueable(selected) ? attempts : attempts.reversed;
     Object? problem;
     try {
       for (final attempt in order) {
