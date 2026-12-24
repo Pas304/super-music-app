@@ -9,3 +9,6 @@ void showYouTube(
   String videoId,
   void Function(bool failed) onEnd,
 ) => _show(host as JSObject, videoId, onEnd.toJS);
+
+@JS('stopYouTube')
+external void stopYouTube();

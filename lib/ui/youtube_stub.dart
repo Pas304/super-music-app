@@ -3,3 +3,5 @@ void showYouTube(
   String videoId,
   void Function(bool failed) onEnd,
 ) => throw UnsupportedError('only in a browser');
+
+void stopYouTube() {}

@@ -96,10 +96,7 @@ class QueueView extends StatelessWidget {
                         return TrackTile(
                           key: ObjectKey(source),
                           track: track,
-                          onTap: () async {
-                            await player.seek(Duration.zero, index: first + i);
-                            await handler.play();
-                          },
+                          onTap: () => handler.playAt(first + i),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [

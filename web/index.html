@@ -20,12 +20,21 @@
   <style>html, body { background: #0D0F12; }</style>
   <!-- An iPhone only lets a player start by itself, as for the next song on the
        lock screen, once a touch has reached it. The app makes its one player at
-       startup; loading it empty on the first touch is enough. -->
+       startup; loading it empty on the first touch is enough.
+       After an error it makes another one. Only one of them, or a YouTube video,
+       may sound at a time, so whichever starts silences the rest. -->
   <script>
+    const audios = new Set();
+    const silence = (except) => audios.forEach((a) => a === except || a.pause());
     const create = document.createElement;
     document.createElement = function (tag) {
       const element = create.apply(this, arguments);
       if (tag === 'audio') {
+        audios.add(element);
+        element.addEventListener('play', () => {
+          silence(element);
+          stopYouTube();
+        });
         addEventListener('touchend', () => element.src || element.load(), { once: true });
       }
       return element;
@@ -33,15 +42,26 @@
   </script>
   <!-- Shows a video in YouTube's own player, for lib/ui/video_panel.dart. -->
   <script>
+    let video, videoHost;
+    window.stopYouTube = () => {
+      window.onYouTubeIframeAPIReady = () => {};
+      const old = video;
+      video = null;
+      old?.destroy?.();
+      videoHost?.replaceChildren();
+    };
     window.showYouTube = (host, videoId, onEnd) => {
-      const show = () => new YT.Player(host.appendChild(document.createElement('div')), {
+      stopYouTube();
+      silence();
+      videoHost = host;
+      const show = () => video = new YT.Player(host.appendChild(document.createElement('div')), {
         width: '100%',
         height: '100%',
         videoId,
         playerVars: { autoplay: 1, playsinline: 1 },
         events: {
-          onStateChange: (e) => e.data === YT.PlayerState.ENDED && onEnd(false),
-          onError: () => onEnd(true),
+          onStateChange: (e) => e.target === video && e.data === YT.PlayerState.ENDED && onEnd(false),
+          onError: (e) => e.target === video && onEnd(true),
         },
       });
       if (window.YT?.Player) return show();

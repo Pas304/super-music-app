@@ -16,6 +16,8 @@ import 'package:path/path.dart' as p;
 import '../core/database.dart';
 import '../core/models.dart';
 import '../providers/music_provider.dart';
+import '../ui/youtube_stub.dart'
+    if (dart.library.js_interop) '../ui/youtube_web.dart';
 import 'equalizer.dart';
 import 'lazy_audio_source.dart';
 import 'segmented_audio.dart';
@@ -45,6 +47,10 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
             ? 'That song is unavailable right now'
             : message,
       );
+    });
+    video.addListener(() {
+      // Not left to the page, which a hidden browser tab does not redraw.
+      if (video.value == null) stopYouTube();
     });
     player.playingStream.listen((playing) {
       if (playing) video.value = null;
@@ -100,14 +106,46 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// The song that YouTube's own player shows, in browsers only.
   final video = ValueNotifier<Track?>(null);
-  VoidCallback? _afterVideo;
 
   void videoEnded({bool failed = false}) {
     if (failed) {
       _errors.add('YouTube does not let ${video.value?.title} play here');
     }
     video.value = null;
-    _afterVideo?.call();
+    _playBeside(1);
+  }
+
+  /// What was picked last. It is not in the player while its address is looked
+  /// up, or while its video shows.
+  ({List<Track> tracks, int index, Future<List<Track>> Function()? more})?
+  _picked;
+  bool get _outsideQueue => _starting || video.value != null;
+
+  /// Whether to play once loaded; a pause in the meantime takes it back.
+  bool _wanted = false;
+
+  /// Plays the song [step] places from the picked one, if there is one.
+  bool _playBeside(int step) {
+    final (:tracks, :index, :more) = _picked!;
+    final next = index + step;
+    if (next < 0 || next >= tracks.length) return false;
+    unawaited(playTracks(tracks, index: next, more: more));
+    return true;
+  }
+
+  /// Plays a song that is in the queue already.
+  Future<void> playAt(int index) async {
+    _dropPending();
+    video.value = null;
+    await player.seek(Duration.zero, index: index);
+    await play();
+  }
+
+  /// Keeps a song that is still being looked up from starting later.
+  void _dropPending() {
+    if (!_starting) return;
+    _loaded = ++_request;
+    _starting = false;
   }
 
   /// Finds a song that does not play on another source, and keeps that one.
@@ -160,16 +198,19 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final source = player.sequence[next];
     if (!_isSilence(source) || identical(source, _lookedUp)) return;
     _lookedUp = source;
-    unawaited(_replace(source));
+    unawaited(_replace(source, _request));
   }
 
-  Future<void> _replace(IndexedAudioSource source) async {
+  Future<void> _replace(IndexedAudioSource source, int request) async {
     try {
       final found = await _source(source.tag as Track, selected: true);
+      if (request != _request) return;
       final index = player.sequence.indexOf(source);
       if (index < 0 || index == player.currentIndex) return;
       await player.insertAudioSources(index, [found]);
-      await player.removeAudioSourceAt(index + 1);
+      // The queue may have changed meanwhile.
+      final old = player.sequence.indexOf(source);
+      if (old >= 0) await player.removeAudioSourceAt(old);
     } catch (_) {
       // Its turn brings the other sources and YouTube's own player.
     }
@@ -198,13 +239,17 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     Future<List<Track>> Function()? more,
   }) async {
     final request = ++_request;
-    _more = more;
     video.value = null;
     if (index == null) {
       index = tracks.indexWhere(_queueable);
       if (index < 0) index = 0;
     }
     final selected = tracks[index];
+    _picked = (tracks: tracks, index: index, more: more);
+    _starting = _wanted = true;
+    // The old song stops at the tap, not when the new one is ready.
+    if (!_isSilence(player.sequenceState.currentSource)) await player.pause();
+    if (request != _request) return;
     Future<Track?> elsewhere() async => findElsewhere?.call(selected);
     final attempts = [() async => selected, elsewhere];
     // Public YouTube servers are unreliable, so there they come last.
@@ -212,14 +257,13 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
         ? attempts
         : attempts.reversed;
     Object? problem;
-    _starting = true;
     try {
       for (final attempt in order) {
         try {
           final track = await attempt();
           if (request != _request) return;
           if (track == null) continue;
-          await _start(request, [...tracks]..[index] = track, index);
+          await _start(request, [...tracks]..[index] = track, index, more);
           return;
         } on PlayerInterruptedException {
           return; // A newer request took over.
@@ -233,13 +277,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       if (request == _request) _starting = false;
     }
     if (_isLate(selected)) {
-      final next = index + 1;
-      _afterVideo = next < tracks.length
-          ? () => unawaited(playTracks(tracks, index: next, more: more))
-          : null;
-      if (_locked && _afterVideo != null) return videoEnded();
-      await pause();
-      if (request == _request) video.value = selected;
+      if (_locked && _wanted && _playBeside(1)) return;
+      await player.pause();
+      if (request == _request && _wanted) video.value = selected;
       return;
     }
     final reason = problem is PlayerException
@@ -248,7 +288,12 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     _errors.add('Could not play ${selected.title}: $reason');
   }
 
-  Future<void> _start(int request, List<Track> tracks, int index) async {
+  Future<void> _start(
+    int request,
+    List<Track> tracks,
+    int index,
+    Future<List<Track>> Function()? more,
+  ) async {
     final selected = tracks[index];
     // The chosen track must resolve; other unavailable ones just drop out.
     final sources = await Future.wait([
@@ -259,13 +304,14 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
           _source(track).then<AudioSource?>((s) => s, onError: (_) => null),
     ]);
     if (request != _request) return;
+    _more = more;
     await _load(
       sources.nonNulls.toList(),
       sources.take(tracks.take(index).where(_queueable).length).nonNulls.length,
     );
     if (request != _request) return;
     _loaded = request;
-    unawaited(play());
+    if (_wanted) unawaited(player.play());
     unawaited(_extend());
   }
 
@@ -501,20 +547,42 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   }
 
   @override
-  Future<void> play() => player.play();
+  Future<void> play() async {
+    _wanted = true;
+    // Until then the player still holds the song before it.
+    if (!_starting) await player.play();
+  }
+
   @override
-  Future<void> pause() => player.pause();
+  Future<void> pause() {
+    _wanted = false;
+    video.value = null;
+    return player.pause();
+  }
+
   @override
   Future<void> seek(Duration position) => player.seek(position);
   @override
-  Future<void> skipToNext() async =>
-      video.value == null ? player.seekToNext() : videoEnded();
+  Future<void> skipToNext() async {
+    if (!_outsideQueue) return player.seekToNext();
+    if (!_playBeside(1)) await pause();
+  }
+
   @override
-  Future<void> skipToPrevious() => player.position > const Duration(seconds: 3)
-      ? player.seek(Duration.zero)
-      : player.seekToPrevious();
+  Future<void> skipToPrevious() async {
+    if (_outsideQueue) {
+      if (!_playBeside(-1)) _playBeside(0);
+    } else if (player.position > const Duration(seconds: 3)) {
+      await player.seek(Duration.zero);
+    } else {
+      await player.seekToPrevious();
+    }
+  }
+
   @override
   Future<void> stop() async {
+    _dropPending();
+    video.value = null;
     await player.stop();
     await super.stop();
   }
