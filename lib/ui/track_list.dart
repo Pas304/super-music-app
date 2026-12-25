@@ -238,6 +238,7 @@ class TrackList extends StatelessWidget {
     this.removeLabel = '',
     this.onRemove,
     this.shrinkWrap = false,
+    this.sliver = false,
   });
 
   final List<Track> tracks;
@@ -253,19 +254,16 @@ class TrackList extends StatelessWidget {
   /// For a short list inside another scroll view.
   final bool shrinkWrap;
 
+  /// For a [CustomScrollView], which only builds the songs on screen.
+  final bool sliver;
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final above = header == null ? 0 : 1;
     return TrackBuilder(
-      builder: (context, current) => ListView.builder(
-        shrinkWrap: shrinkWrap,
-        physics: shrinkWrap ? const NeverScrollableScrollPhysics() : null,
-        padding: shrinkWrap
-            ? const EdgeInsets.symmetric(horizontal: 8)
-            : listPadding(context),
-        itemCount: tracks.length + above,
-        itemBuilder: (context, i) {
+      builder: (context, current) {
+        Widget? row(BuildContext context, int i) {
           if (i < above) return header;
           final track = tracks[i - above];
           final queue = this.queue ?? tracks;
@@ -290,8 +288,22 @@ class TrackList extends StatelessWidget {
               ],
             ),
           );
-        },
-      ),
+        }
+
+        final count = tracks.length + above;
+        if (sliver) {
+          return SliverList.builder(itemCount: count, itemBuilder: row);
+        }
+        return ListView.builder(
+          shrinkWrap: shrinkWrap,
+          physics: shrinkWrap ? const NeverScrollableScrollPhysics() : null,
+          padding: shrinkWrap
+              ? const EdgeInsets.symmetric(horizontal: 8)
+              : listPadding(context),
+          itemCount: count,
+          itemBuilder: row,
+        );
+      },
     );
   }
 }

@@ -67,6 +67,7 @@ class AppController extends ChangeNotifier {
   List<AppTheme> themes = const [];
   List<Track> recent = const [];
   List<Track> _taste = const [];
+  List<(Track, String)> _searchable = const [];
   List<Mix> mixes = const [];
   Set<String> likedIds = const {};
 
@@ -98,6 +99,19 @@ class AppController extends ChangeNotifier {
   }
 
   int get youTubeSongs => _taste.where((t) => t.providerId == youTube).length;
+
+  static String _plain(String text) =>
+      text.toLowerCase().replaceAll(RegExp("['’]"), '');
+
+  /// The user's own songs with every word of [query], from memory.
+  List<Track> searchOwn(String query) {
+    final words = _plain(query).split(' ').where((w) => w.isNotEmpty);
+    if (words.isEmpty) return const [];
+    return [
+      for (final (track, text) in _searchable)
+        if (words.every(text.contains)) track,
+    ];
+  }
 
   bool isOffline(Track track) => _libraryIds.contains(track.id);
 
@@ -192,6 +206,9 @@ class AppController extends ChangeNotifier {
 
   Future<void> _refreshTaste() async {
     _taste = await db.tasteTracks();
+    _searchable = [
+      for (final t in _taste) (t, _plain('${t.title} ${t.artist} ${t.album}')),
+    ];
     likedIds = {for (final track in await db.likedTracks()) track.id};
     mixes = dailyMixes(_taste.where(recommends).toList(), DateTime.now());
     cloud.changed();
@@ -431,7 +448,7 @@ class AppController extends ChangeNotifier {
   Future<List<Track>> uploadsBy(String name) async {
     final results = await Future.wait([
       for (final result in providers.search(name).values)
-        result.then((r) => r.tracks, onError: (_) => const <Track>[]),
+        result.catchError((_) => const <Track>[]),
     ]);
     return [
       for (final track in results.expand((tracks) => tracks))

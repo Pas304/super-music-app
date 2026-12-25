@@ -50,7 +50,9 @@
       old?.destroy?.();
       videoHost?.replaceChildren();
     };
-    window.showYouTube = (host, videoId, onEnd) => {
+    window.playYouTube = () => video?.playVideo?.();
+    window.pauseYouTube = () => video?.pauseVideo?.();
+    window.showYouTube = (host, videoId, onEnd, onPlaying) => {
       stopYouTube();
       silence();
       videoHost = host;
@@ -60,7 +62,11 @@
         videoId,
         playerVars: { autoplay: 1, playsinline: 1 },
         events: {
-          onStateChange: (e) => e.target === video && e.data === YT.PlayerState.ENDED && onEnd(false),
+          onStateChange: (e) => {
+            if (e.target !== video) return;
+            if (e.data === YT.PlayerState.ENDED) return onEnd(false);
+            onPlaying([YT.PlayerState.PLAYING, YT.PlayerState.BUFFERING].includes(e.data));
+          },
           onError: (e) => e.target === video && onEnd(true),
         },
       });

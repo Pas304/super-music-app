@@ -70,7 +70,8 @@ async function findStream(id, light) {
   const rank = (s) => order.findIndex((p) => s.preset.startsWith(p)) >>> 0; // Unknown ones last.
   // A whole file before the same thing in pieces.
   const whole = (s) => (s.format.protocol === 'progressive' ? 0 : 1);
-  const [best] = ['SNIP', 'BLOCK'].includes(track.policy)
+  const clip = track.duration < 60000 && track.full_duration > 90000;
+  const [best] = clip || ['SNIP', 'BLOCK'].includes(track.policy)
     ? []
     : (track.media?.transcodings ?? [])
         .filter(

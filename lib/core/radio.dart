@@ -119,7 +119,7 @@ class Wave {
 
 /// What the enabled sources list as popular. Throws only if all of them fail.
 Future<List<Track>> popular(ProviderRegistry providers) =>
-    _merge(providers.discover().values.map((r) => r.then((r) => r.tracks)));
+    _merge(providers.discover().values);
 
 Future<List<Collection>> topAlbums(ProviderRegistry providers) => _merge([
   for (final provider in providers.enabled)

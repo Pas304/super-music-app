@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
@@ -78,7 +77,7 @@ class InvidiousPipedProvider
     final tracks = await _official(query)
         .catchError((_) => _searchServers(query));
     // Browsers have YouTube's own player as well.
-    if (!kIsWeb && tracks.isNotEmpty) await _requireStreams(tracks.first);
+    if (!kIsWeb && tracks.isNotEmpty) _requireStreams(tracks.first);
     return tracks;
   }
 
@@ -87,32 +86,25 @@ class InvidiousPipedProvider
     if (kIsWeb) {
       return parseMusicSongs(await getJson(_client, relay({'music': query})));
     }
-    final response = await _client
-        .post(
-          Uri.https('music.youtube.com', '/youtubei/v1/search', {
-            'prettyPrint': 'false',
-          }),
-          headers: {...agentHeader, 'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'context': {
-              'client': {
-                'clientName': 'WEB_REMIX',
-                'clientVersion': '1.20240101.01.00',
-                'hl': 'en',
-              },
+    return parseMusicSongs(
+      await getJson(
+        _client,
+        Uri.https('music.youtube.com', '/youtubei/v1/search', {
+          'prettyPrint': 'false',
+        }),
+        body: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20240101.01.00',
+              'hl': 'en',
             },
-            'query': query,
-            'params': 'EgWKAQIIAWoKEAkQBRAKEAMQBA==',
-          }),
-        )
-        .timeout(const Duration(seconds: 6));
-    if (response.statusCode != 200) {
-      throw ProviderException(
-        'YouTube Music returned ${response.statusCode}',
-        statusCode: response.statusCode,
-      );
-    }
-    return parseMusicSongs(jsonDecode(utf8.decode(response.bodyBytes)));
+          },
+          'query': query,
+          'params': 'EgWKAQIIAWoKEAkQBRAKEAMQBA==',
+        },
+      ),
+    );
   }
 
   Future<List<Track>> _searchServers(String query) => _search((server) async {
@@ -130,15 +122,12 @@ class InvidiousPipedProvider
   }
 
   /// Results that cannot be played are worse than none, so say so up front.
-  Future<void> _requireStreams(Track sample) async {
+  /// The first search does not wait to find out.
+  void _requireStreams(Track sample) {
     if (_streamer != null) return;
     if (!_failedLately) {
-      try {
-        await resolve(sample);
-        return;
-      } catch (_) {
-        // Remembered by resolve.
-      }
+      // Remembered by resolve.
+      return abortable(null, () => resolve(sample).ignore());
     }
     throw const ProviderException(
       'no public server is providing audio right now. '
@@ -214,6 +203,11 @@ class InvidiousPipedProvider
         // Direct links only work from the server's own address.
         server.piped ? const {} : const {'local': 'true'},
       ) as Map;
+      final seconds = json[server.piped ? 'duration' : 'lengthSeconds'];
+      if (seconds is num &&
+          isPreview(track.duration, Duration(seconds: seconds.round()))) {
+        throw const ProviderException('it only has a clip');
+      }
       final formats =
           (json[server.piped ? 'audioStreams' : 'adaptiveFormats'] as List)
               .cast<Map<String, dynamic>>()
@@ -327,7 +321,13 @@ class InvidiousPipedProvider
       if (known != null) [known],
       if (_config.isNotEmpty)
         [(base: own!, piped: true), (base: own, piped: false)],
-      [..._public, ...await (_listed ??= _fetchList())],
+      [
+        ..._public,
+        ...await (_listed ??= abortable<Future<List<_Instance>>>(
+          null,
+          _fetchList,
+        )),
+      ],
     ];
     for (final group in groups) {
       final winner = Completer<(_Instance, T)?>();

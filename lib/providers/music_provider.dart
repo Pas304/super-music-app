@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -71,6 +72,14 @@ class ProviderException implements Exception {
   String toString() => message;
 }
 
+/// Whether [length] is that of a clip from a song which lasts [full].
+bool isPreview(Duration? full, Duration? length) =>
+    full != null &&
+    length != null &&
+    length > Duration.zero &&
+    length < const Duration(minutes: 1) &&
+    full > const Duration(seconds: 90);
+
 const userAgent = 'FlutterMusicPlayer/0.1';
 
 /// Not in browsers: they send their own, and Safari and Firefox would first ask
@@ -81,13 +90,35 @@ const agentHeader = kIsWeb ? <String, String>{} : {'User-Agent': userAgent};
 Uri relay(Map<String, String> query) =>
     Uri.base.resolve('/api/proxy').replace(queryParameters: query);
 
+/// Runs [work] so that its requests stop once [abort] completes, or, with null,
+/// so that they outlive a search around it.
+R abortable<R>(Future<void>? abort, R Function() work) =>
+    runZoned(work, zoneValues: {#abort: abort});
+
+/// Posts [body] if there is one.
 Future<Object?> getJson(
   http.Client client,
   Uri uri, {
+  Object? body,
   Duration busyDelay = const Duration(seconds: 2),
 }) async {
-  Future<http.Response> ask() =>
-      client.get(uri, headers: agentHeader).timeout(const Duration(seconds: 6));
+  Future<http.Response> ask() async {
+    final request = http.AbortableRequest(
+      body == null ? 'GET' : 'POST',
+      uri,
+      abortTrigger: Zone.current[#abort] as Future<void>?,
+    )..headers.addAll(agentHeader);
+    if (body != null) {
+      request
+        ..headers['Content-Type'] = 'application/json'
+        ..body = jsonEncode(body);
+    }
+    return client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 6));
+  }
+
   var response = await ask();
   // Busy, not broken: wait as long as it asks, within reason.
   for (var i = 1; response.statusCode == 429 && i <= 3; i++) {
@@ -107,8 +138,6 @@ Future<Object?> getJson(
   }
   return jsonDecode(utf8.decode(response.bodyBytes));
 }
-
-typedef ProviderResult = ({List<Track> tracks, List<Collection> collections});
 
 class ProviderRegistry {
   final _providers = <String, MusicProvider>{};
@@ -138,7 +167,7 @@ class ProviderRegistry {
 
   /// One future per enabled provider, so a slow or failing one holds nobody up.
   /// The user's own files come first, then studio versions, then uploads.
-  Map<MusicProvider, Future<ProviderResult>> search(String query) {
+  Map<MusicProvider, Future<List<Track>>> search(String query) {
     const first = ['invidious_piped', 'local'];
     final sources = enabled.toList()
       ..sort((a, b) => first.indexOf(b.id).compareTo(first.indexOf(a.id)));
@@ -147,39 +176,34 @@ class ProviderRegistry {
     };
   }
 
-  Map<MusicProvider, Future<ProviderResult>> discover() => {
+  /// Albums and artists. Apart from the songs, which they would hold up.
+  Map<MusicProvider, Future<List<Collection>>> searchCollections(
+    String query,
+  ) => {
     for (final provider in enabled)
-      if (provider case final DiscoveryProvider source)
-        provider: _guard(
-          source.discover().then(
-            (t) => (tracks: t, collections: const <Collection>[]),
-          ),
-        ),
+      if (provider case final CollectionProvider source)
+        provider: _guard(source.searchCollections(query)),
   };
 
-  Future<ProviderResult> _search(MusicProvider provider, String query) async {
-    final collections = provider is CollectionProvider
-        ? (provider as CollectionProvider)
-              .searchCollections(query)
-              // Extras: not worth holding up the songs.
-              .timeout(const Duration(seconds: 6))
-              .catchError((_) => const <Collection>[])
-        : Future.value(const <Collection>[]);
+  Map<MusicProvider, Future<List<Track>>> discover() => {
+    for (final provider in enabled)
+      if (provider case final DiscoveryProvider source)
+        provider: _guard(source.discover()),
+  };
+
+  Future<List<Track>> _search(MusicProvider provider, String query) async {
     final tracks = await provider.search(query);
-    return (
-      tracks: const {'soundcloud', 'invidious_piped'}.contains(provider.id)
-          ? [
-              for (final official in [true, false])
-                for (final track in tracks)
-                  if (track.official == official && !isUnwanted(track, query))
-                    track,
-            ]
-          : tracks,
-      collections: await collections,
-    );
+    if (!const {'soundcloud', 'invidious_piped'}.contains(provider.id)) {
+      return tracks;
+    }
+    return [
+      for (final official in [true, false])
+        for (final track in tracks)
+          if (track.official == official && !isUnwanted(track, query)) track,
+    ];
   }
 
-  Future<ProviderResult> _guard(Future<ProviderResult> result) =>
+  Future<List<T>> _guard<T>(Future<List<T>> result) =>
       // ignore(): an error may arrive before its section is on screen.
       result.timeout(const Duration(seconds: 20))..ignore();
 }

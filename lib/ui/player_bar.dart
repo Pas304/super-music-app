@@ -12,17 +12,28 @@ import 'now_playing.dart';
 import 'queue.dart';
 import 'track_list.dart';
 
-void openNowPlaying(BuildContext context) => unawaited(
-  showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    clipBehavior: Clip.antiAlias,
-    constraints: const BoxConstraints(maxWidth: double.infinity),
-    builder: (_) =>
-        const FractionallySizedBox(heightFactor: 1, child: NowPlaying()),
-  ),
-);
+/// Not over YouTube's video, which has to stay visible, and gone once one opens.
+void openNowPlaying(BuildContext context) {
+  final video = AppScope.of(context).player.video;
+  if (video.value != null) return;
+  final navigator = Navigator.of(context);
+  void close() {
+    if (video.value != null) navigator.popUntil((route) => route.isFirst);
+  }
+
+  video.addListener(close);
+  unawaited(
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      clipBehavior: Clip.antiAlias,
+      constraints: const BoxConstraints(maxWidth: double.infinity),
+      builder: (_) =>
+          const FractionallySizedBox(heightFactor: 1, child: NowPlaying()),
+    ).whenComplete(() => video.removeListener(close)),
+  );
+}
 
 /// Rebuilds [builder] with the current track.
 class TrackBuilder extends StatelessWidget {
@@ -147,9 +158,12 @@ class _Glass extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: BackdropFilter(
+        // Browsers would blur the page anew in every frame of scrolling.
+        enabled: !kIsWeb,
         filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Stack(
           children: [
+            if (kIsWeb) Positioned.fill(child: ColoredBox(color: color)),
             if (track case final track?)
               Positioned.fill(
                 child: Opacity(
@@ -157,7 +171,10 @@ class _Glass extends StatelessWidget {
                   child: BlurredArt(track, blur: 40),
                 ),
               ),
-            Material(color: color.withValues(alpha: 0.7), child: child),
+            Material(
+              color: color.withValues(alpha: kIsWeb ? 0.8 : 0.7),
+              child: child,
+            ),
           ],
         ),
       ),
@@ -292,28 +309,53 @@ class PlayButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final handler = AppScope.of(context).player;
-    return StreamBuilder(
-      stream: handler.player.playerStateStream,
-      initialData: handler.player.playerState,
-      builder: (context, snapshot) {
-        final state = snapshot.requireData;
-        final done = state.processingState == ProcessingState.completed;
-        final playing = state.playing && !done;
-        return IconButton(
-          iconSize: size,
-          tooltip: playing ? 'Pause' : 'Play',
-          icon: Icon(
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        handler.starting,
+        handler.wanted,
+        handler.video,
+        handler.videoPlaying,
+      ]),
+      builder: (context, _) => StreamBuilder(
+        stream: handler.player.playerStateStream,
+        initialData: handler.player.playerState,
+        builder: (context, snapshot) {
+          final state = handler.player.playerState;
+          final starting = handler.starting.value;
+          final done =
+              handler.isLoaded &&
+              state.processingState == ProcessingState.completed;
+          final playing = starting
+              ? handler.wanted.value
+              : handler.video.value != null
+              ? handler.videoPlaying.value
+              : state.playing && !done;
+          final icon = Icon(
             playing ? Icons.pause_circle_filled : Icons.play_circle_fill,
-          ),
-          onPressed: handler.track == null
-              ? null
-              : () async {
-                  if (playing) return handler.pause();
-                  if (done) await handler.player.seek(Duration.zero, index: 0);
-                  await handler.play();
-                },
-        );
-      },
+          );
+          return IconButton(
+            iconSize: size,
+            tooltip: playing ? 'Pause' : 'Play',
+            icon: starting && playing
+                ? Stack(
+                    children: [
+                      icon,
+                      const Positioned.fill(child: CircularProgressIndicator()),
+                    ],
+                  )
+                : icon,
+            onPressed: handler.track == null
+                ? null
+                : () async {
+                    if (playing) return handler.pause();
+                    if (done) {
+                      await handler.player.seek(Duration.zero, index: 0);
+                    }
+                    await handler.play();
+                  },
+          );
+        },
+      ),
     );
   }
 }
@@ -375,40 +417,49 @@ class _SeekBarState extends State<SeekBar> {
 
   @override
   Widget build(BuildContext context) {
-    final player = AppScope.of(context).player.player;
-    return StreamBuilder(
-      stream: player.positionStream,
-      builder: (context, _) {
-        final total = (player.duration ?? Duration.zero).inMilliseconds
-            .toDouble();
-        final value = (_dragging ?? player.position.inMilliseconds.toDouble())
-            .clamp(0.0, total);
-        return Row(
-          children: [
-            const SizedBox(width: 8),
-            Text(formatDuration(Duration(milliseconds: value.round()))),
-            Expanded(
-              child: SizedBox(
-                height: 28,
-                child: Slider(
-                  value: value,
-                  max: total == 0 ? 1 : total,
-                  label: 'Position',
-                  onChanged: total == 0
-                      ? null
-                      : (v) => setState(() => _dragging = v),
-                  onChangeEnd: (v) async {
-                    await player.seek(Duration(milliseconds: v.round()));
-                    if (mounted) setState(() => _dragging = null);
-                  },
-                ),
-              ),
-            ),
-            Text(formatDuration(player.duration ?? Duration.zero)),
-            const SizedBox(width: 8),
-          ],
-        );
-      },
+    final handler = AppScope.of(context).player;
+    // Alone, as it repaints several times per second.
+    return RepaintBoundary(
+      child: TrackBuilder(
+        builder: (context, _) => ListenableBuilder(
+          listenable: handler.starting,
+          builder: (context, _) => StreamBuilder(
+            stream: handler.player.positionStream,
+            builder: (context, _) {
+              final length = handler.duration ?? Duration.zero;
+              final total = length.inMilliseconds.toDouble();
+              final value =
+                  (_dragging ?? handler.position.inMilliseconds.toDouble())
+                      .clamp(0.0, total);
+              return Row(
+                children: [
+                  const SizedBox(width: 8),
+                  Text(formatDuration(Duration(milliseconds: value.round()))),
+                  Expanded(
+                    child: SizedBox(
+                      height: 28,
+                      child: Slider(
+                        value: value,
+                        max: total == 0 ? 1 : total,
+                        label: 'Position',
+                        onChanged: total == 0 || !handler.isLoaded
+                            ? null
+                            : (v) => setState(() => _dragging = v),
+                        onChangeEnd: (v) async {
+                          await handler.seek(Duration(milliseconds: v.round()));
+                          if (mounted) setState(() => _dragging = null);
+                        },
+                      ),
+                    ),
+                  ),
+                  Text(formatDuration(length)),
+                  const SizedBox(width: 8),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
     );
   }
 }

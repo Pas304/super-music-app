@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:super_music_app/core/database.dart';
 import 'package:super_music_app/core/models.dart';
 import 'package:super_music_app/providers/artist_catalog.dart';
+import 'package:super_music_app/providers/audius_provider.dart';
 import 'package:super_music_app/providers/cover_art.dart';
 import 'package:super_music_app/providers/invidious_piped_provider.dart';
 import 'package:super_music_app/providers/music_provider.dart';
@@ -92,9 +94,30 @@ void main() {
     final registry = ProviderRegistry()
       ..register(Source('soundcloud', [track('Song'), track('Song (Remix)')]));
     Future<int> found(String query) async =>
-        (await registry.search(query).values.single).tracks.length;
+        (await registry.search(query).values.single).length;
     expect(await found('song'), 1);
     expect(await found('song remix'), 2);
+  });
+
+  test('a new search stops the requests of the old one', () async {
+    final stopped = <String>[];
+    final client = MockClient.streaming((request, _) async {
+      await (request as http.Abortable).abortTrigger;
+      stopped.add(request.url.host);
+      throw http.RequestAbortedException(request.url);
+    });
+    final abort = Completer<void>();
+    final registry = ProviderRegistry()
+      ..register(AudiusProvider(client: client));
+    final search = abortable(
+      abort.future,
+      () => registry.search('x').values.single,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(stopped, isEmpty);
+    abort.complete();
+    await expectLater(search, throwsA(isA<http.RequestAbortedException>()));
+    expect(stopped, ['api.audius.co']);
   });
 
   test('artist names with a comma of their own stay whole', () {

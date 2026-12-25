@@ -29,7 +29,11 @@ Switch each one on or off in Settings. Songs are searched and matched in this or
 
 Studio versions win: a match from YouTube Music or a verified artist's upload is taken before anybody else's upload,
 which is only used if it has the album's length. Remixes, mashups, slowed, sped up, covers, karaoke, podcasts and
-speeches are left out unless you ask for them by name.
+speeches are left out unless you ask for them by name. Clips are never played: iTunes and Deezer only give covers and
+artist pictures, and a stream under a minute is refused for a song over a minute and a half.
+
+To check that songs really resolve to their full length, ask the real services:
+`flutter test test/live_playback_test.dart --dart-define=LIVE=true`.
 
 | Source | Needs | Notes |
 | --- | --- | --- |

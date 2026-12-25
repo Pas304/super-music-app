@@ -537,6 +537,8 @@ int? matchScore(ImportedSong song, Track track) {
     // These are full of edits, so there only the album's length will do.
     const uploads = {'soundcloud', 'audius'};
     if (off > (uploads.contains(track.providerId) ? 5 : 20)) return null;
+  } else if (track.duration case final length? when length.inSeconds <= 31) {
+    return null; // A clip, most likely.
   }
   return off + 3 * extra.difference(_filler).length;
 }

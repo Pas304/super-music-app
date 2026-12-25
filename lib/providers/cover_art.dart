@@ -32,6 +32,8 @@ class CoverArt extends ChangeNotifier {
   /// By track id; null when neither catalogue has the song.
   final _known = <String, Release?>{};
   final _asked = <String>{};
+
+  /// The latest first: older ones may have scrolled or been typed away.
   final _waiting = <Track>[];
   int _workers = 0;
 
@@ -71,7 +73,7 @@ class CoverArt extends ChangeNotifier {
   Future<void> _work() async {
     _workers++;
     while (_waiting.isNotEmpty) {
-      final track = _waiting.removeAt(0);
+      final track = _waiting.removeLast();
       try {
         final release = await find((
           title: track.title,
@@ -100,9 +102,17 @@ class CoverArt extends ChangeNotifier {
   Future<Release?> find(ImportedSong song) async {
     final query = '${firstArtist(song.artist)} ${coreTitle(song.title)}'.trim();
     // Browsers reach Apple directly, but Deezer only through a relay.
+    Object? problem;
     for (final source in kIsWeb ? [_apple, _deezer] : [_deezer, _apple]) {
-      if (_best(song, await source(query)) case final release?) return release;
+      try {
+        if (_best(song, await source(query)) case final release?) {
+          return release;
+        }
+      } catch (error) {
+        problem = error; // Apple soon refuses whoever asks a lot.
+      }
     }
+    if (problem != null) throw problem;
     return null;
   }
 

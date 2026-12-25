@@ -146,6 +146,13 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Popular song'), findsOneWidget);
       expect(find.byTooltip('More options'), findsWidgets);
+      // Results come while typing, without Enter.
+      await tester.enterText(find.byType(TextFormField).first, 'typed');
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Found typed'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      expect(find.text('Found typed'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField).first, 'x');
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.runAsync(

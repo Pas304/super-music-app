@@ -96,9 +96,14 @@ class SoundCloudProvider
     );
   }
 
+  Duration? _length(Object? ms) =>
+      ms is num ? Duration(milliseconds: ms.round()) : null;
+
   /// The complete, unencrypted streams of a track.
   List<Map<String, dynamic>> _streams(Map<String, dynamic> track) => [
-    if (track['policy'] != 'SNIP' && track['policy'] != 'BLOCK')
+    if (track['policy'] != 'SNIP' &&
+        track['policy'] != 'BLOCK' &&
+        !isPreview(_length(track['full_duration']), _length(track['duration'])))
       for (final s
           in ((track['media'] as Map?)?['transcodings'] as List? ?? const [])
               .cast<Map<String, dynamic>>())

@@ -29,6 +29,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     this._db, {
     required this.cacheDir,
     required this.artUri,
+    this.browser = kIsWeb,
   }) {
     player.playbackEventStream.listen((_) => _broadcast(), onError: (_) {});
     player.playingStream.listen((_) => _broadcast());
@@ -36,7 +37,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       // Reported by playTracks if no other source has the song either.
       if (_starting || video.value != null) return;
       // Its address has expired since it was looked up.
-      if (track case final song?
+      if (_loadedTrack case final song?
           when _isLate(song) && player.position == Duration.zero) {
         return _restart();
       }
@@ -51,12 +52,30 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     video.addListener(() {
       // Not left to the page, which a hidden browser tab does not redraw.
       if (video.value == null) stopYouTube();
+      videoPlaying.value = false;
+      _show();
     });
     player.playingStream.listen((playing) {
       if (playing) video.value = null;
       _lookUpLate();
     });
-    player.sequenceStateStream.listen((_) => _lookUpLate());
+    player.sequenceStateStream.listen((_) {
+      _show();
+      _lookUpLate();
+    });
+    player.playbackEventStream.listen((event) {
+      // From one event, as the length of the source before it lingers elsewhere.
+      final source = player.sequence.elementAtOrNull(event.currentIndex ?? 0);
+      if (_starting ||
+          source == null ||
+          event.processingState != ProcessingState.ready ||
+          _isSilence(source)) {
+        return;
+      }
+      final song = source.tag as Track;
+      // Loading it anew measures it for certain, and refuses it if need be.
+      if (isPreview(song.duration, event.duration)) _restart();
+    }, onError: (_) {});
     trackStream.listen((track) {
       mediaItem.add(track == null ? null : _item(track));
       if (track != null) unawaited(_db.touchCachedTrack(track.id));
@@ -65,7 +84,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     // Whatever plays becomes available offline. Waiting until it has buffered
     // keeps the save from competing with playback for a slow server.
     player.bufferedPositionStream.listen((buffered) {
-      final current = track;
+      final current = _loadedTrack;
       final duration = player.duration;
       if (kIsWeb ||
           dataSaver ||
@@ -86,6 +105,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   final MusicDatabase _db;
   final String cacheDir;
   final Uri? Function(Track track) artUri;
+
+  /// Whether to play the way browsers need it; set by tests only.
+  final bool browser;
   final player = AudioPlayer();
   final _errors = StreamController<String>.broadcast();
   final _cached = StreamController<Track?>.broadcast();
@@ -106,6 +128,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// The song that YouTube's own player shows, in browsers only.
   final video = ValueNotifier<Track?>(null);
+  final videoPlaying = ValueNotifier(false);
 
   void videoEnded({bool failed = false}) {
     if (failed) {
@@ -122,7 +145,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   bool get _outsideQueue => _starting || video.value != null;
 
   /// Whether to play once loaded; a pause in the meantime takes it back.
-  bool _wanted = false;
+  final wanted = ValueNotifier(false);
+  bool get _wanted => wanted.value;
+  set _wanted(bool value) => wanted.value = value;
 
   /// Plays the song [step] places from the picked one, if there is one.
   bool _playBeside(int step) {
@@ -146,11 +171,19 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     if (!_starting) return;
     _loaded = ++_request;
     _starting = false;
+    _show();
   }
 
   /// Finds a song that does not play on another source, and keeps that one.
   Future<Track?> Function(Track track)? findElsewhere;
-  bool _starting = false;
+
+  /// While the address of the picked song is looked up.
+  final starting = ValueNotifier(false);
+  bool get _starting => starting.value;
+  set _starting(bool value) => starting.value = value;
+
+  /// Songs that turned out to be a clip here.
+  final _refused = <String>{};
 
   /// The request whose queue is in the player; behind [_request] while loading.
   int _loaded = 0;
@@ -162,11 +195,28 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Emits a track once it is available offline, or null when any were removed.
   Stream<Track?> get cached => _cached.stream;
 
-  Track? get track => player.sequenceState.currentSource?.tag as Track?;
-  late final Stream<Track?> trackStream = player.sequenceStateStream
-      .map((s) => s.currentSource?.tag as Track?)
-      .distinct((a, b) => a?.id == b?.id)
-      .asBroadcastStream();
+  IndexedAudioSource? get _current => player.sequenceState.currentSource;
+  Track? get _loadedTrack => _current?.tag as Track?;
+
+  /// The song to show: the picked one from the tap on, not once it is loaded.
+  Track? get track => _shown;
+  Track? _shown;
+  final _tracks = StreamController<Track?>.broadcast();
+  Stream<Track?> get trackStream => _tracks.stream;
+
+  void _show() {
+    final song = _outsideQueue ? _picked!.tracks[_picked!.index] : _loadedTrack;
+    final same = song?.id == _shown?.id;
+    _shown = song;
+    if (!same) _tracks.add(song);
+  }
+
+  /// Whether the player holds the shown song, rather than the one before it or
+  /// the silence that waits in its place.
+  bool get isLoaded => !_outsideQueue && !_isSilence(_current);
+  Duration get position => isLoaded ? player.position : Duration.zero;
+  Duration? get duration =>
+      (isLoaded ? player.duration : null) ?? track?.duration;
 
   /// Whether the queue is endless.
   bool get isRadio => _more != null;
@@ -175,8 +225,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// Browsers want every address up front, but those from YouTube expire. Such a
   /// song waits in the queue as [_silence] until it is next.
-  static bool _isLate(Track track) =>
-      kIsWeb && track.providerId == 'invidious_piped';
+  bool _isLate(Track track) => browser && track.providerId == 'invidious_piped';
 
   /// Longer than a lookup takes. An iPhone only lets a locked page go on while
   /// something plays.
@@ -188,8 +237,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Gives the next song its address, or starts over at the current one if it
   /// still has none.
   void _lookUpLate() {
-    if (!kIsWeb || _starting) return;
-    if (_isSilence(player.sequenceState.currentSource)) {
+    if (!browser || _starting) return;
+    if (_isSilence(_current)) {
       if (player.playing) _restart();
       return;
     }
@@ -203,7 +252,13 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   Future<void> _replace(IndexedAudioSource source, int request) async {
     try {
-      final found = await _source(source.tag as Track, selected: true);
+      final track = source.tag as Track;
+      final found = await _source(track, selected: true).catchError((_) async {
+        // Now rather than at its turn, which would start with a pause.
+        final other = await _elsewhere(track);
+        if (other == null) throw const ProviderException('no other source');
+        return _source(other, selected: true);
+      });
       if (request != _request) return;
       final index = player.sequence.indexOf(source);
       if (index < 0 || index == player.currentIndex) return;
@@ -224,6 +279,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     ),
   );
 
+  Future<Track?> _elsewhere(Track track) async =>
+      findElsewhere?.call(track).timeout(const Duration(seconds: 12));
+
   /// A locked phone does not play videos.
   static bool get _locked =>
       defaultTargetPlatform != TargetPlatform.windows &&
@@ -239,7 +297,6 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     Future<List<Track>> Function()? more,
   }) async {
     final request = ++_request;
-    video.value = null;
     if (index == null) {
       index = tracks.indexWhere(_queueable);
       if (index < 0) index = 0;
@@ -247,11 +304,17 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final selected = tracks[index];
     _picked = (tracks: tracks, index: index, more: more);
     _starting = _wanted = true;
+    video.value = null;
+    _show();
     // The old song stops at the tap, not when the new one is ready.
-    if (!_isSilence(player.sequenceState.currentSource)) await player.pause();
+    if (!_isSilence(_current)) await player.pause();
     if (request != _request) return;
-    Future<Track?> elsewhere() async => findElsewhere?.call(selected);
-    final attempts = [() async => selected, elsewhere];
+    // YouTube's servers often refuse, so the other sources are asked meanwhile.
+    final ahead = _isLate(selected) ? (_elsewhere(selected)..ignore()) : null;
+    final attempts = [
+      () async => selected,
+      () => ahead ?? _elsewhere(selected),
+    ];
     final order = _queueable(selected) ? attempts : attempts.reversed;
     Object? problem;
     try {
@@ -271,14 +334,20 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
         if (request != _request) return;
       }
     } finally {
-      if (request == _request) _starting = false;
+      if (request == _request) {
+        _starting = false;
+        if (_loaded == request) _show();
+      }
     }
     if (_isLate(selected)) {
       if (_locked && _wanted && _playBeside(1)) return;
       await player.pause();
-      if (request == _request && _wanted) video.value = selected;
+      if (request != _request) return;
+      if (_wanted) video.value = selected;
+      _show();
       return;
     }
+    _show();
     final reason = problem is PlayerException
         ? 'it is unavailable right now'
         : problem;
@@ -302,11 +371,15 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     ]);
     if (request != _request) return;
     _more = more;
-    await _load(
+    final length = await _load(
       sources.nonNulls.toList(),
       sources.take(tracks.take(index).where(_queueable).length).nonNulls.length,
     );
     if (request != _request) return;
+    if (isPreview(selected.duration, length)) {
+      _refused.add(selected.id);
+      throw const ProviderException('only a short clip of it is available');
+    }
     _loaded = request;
     if (_wanted) unawaited(player.play());
     unawaited(_extend());
@@ -342,7 +415,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
         await player.removeAudioSourceAt(i);
       }
     }
-    if (track case final playing? when refused(playing)) await skipToNext();
+    if (_loadedTrack case final playing? when refused(playing)) {
+      await skipToNext();
+    }
   }
 
   Future<void> _extend() async {
@@ -370,8 +445,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// The media_kit bridge never completes a load that fails, so watch for the
   /// error as well.
-  Future<void> _load(List<AudioSource> sources, int index) {
-    final failed = Completer<void>();
+  Future<Duration?> _load(List<AudioSource> sources, int index) {
+    final failed = Completer<Duration?>();
     final errors = player.errorStream.listen((e) {
       if (!failed.isCompleted) failed.completeError(e);
     });
@@ -384,14 +459,18 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// The rest of an online queue resolves only when its turn comes: stream links
   /// expire, and free services should not get a request per queued track.
   Future<AudioSource> _source(Track track, {bool selected = false}) async {
-    final file = await _cachedFile(track);
+    if (selected && _refused.contains(track.id)) {
+      throw const ProviderException('only a short clip of it is available');
+    }
+    // Browsers save no files, and asking once per song of a queue takes long.
+    final file = browser ? null : await _cachedFile(track);
     if (file != null) return AudioSource.uri(file.uri, tag: track);
     if (_isLate(track) && !selected) {
       return AudioSource.uri(_silence, tag: track);
     }
     final provider = _providers[track.providerId];
     // Browsers have no local proxy to look an address up late.
-    if (kIsWeb || track.providerId == 'local') {
+    if (browser || track.providerId == 'local') {
       return AudioSource.uri(await provider.resolve(track), tag: track);
     }
     return LazyAudioSource(
@@ -404,7 +483,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   }
 
   Future<File?> _fetchAhead(Track track) async {
-    if (dataSaver && track.id != this.track?.id) {
+    if (dataSaver && track.id != _loadedTrack?.id) {
       // The player gives up on a silent source after 30 seconds.
       await download(
         track,
@@ -505,7 +584,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     var removed = false;
     for (final entry in entries) {
       if (total <= _cacheLimit) break;
-      if (entry.trackId == track?.id) continue;
+      if (entry.trackId == _loadedTrack?.id) continue;
       if (await _deleteCached(entry.trackId, entry.file)) {
         total -= entry.bytes;
         removed = true;
@@ -546,6 +625,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     _wanted = true;
+    if (video.value != null) return playYouTube();
     // Until then the player still holds the song before it.
     if (!_starting) await player.play();
   }
@@ -553,7 +633,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> pause() {
     _wanted = false;
-    video.value = null;
+    if (video.value != null) pauseYouTube();
     return player.pause();
   }
 
@@ -562,7 +642,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> skipToNext() async {
     if (!_outsideQueue) return player.seekToNext();
-    if (!_playBeside(1)) await pause();
+    if (_playBeside(1)) return;
+    video.value = null;
+    await pause();
   }
 
   @override
@@ -589,15 +671,15 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     title: track.title,
     artist: track.artist,
     album: track.album,
-    duration: track.duration ?? player.duration,
+    duration: track.duration ?? duration,
     artUri: artUri(track),
   );
 
   void _broadcast() {
     // Untagged files only reveal their duration once loaded.
     final item = mediaItem.value;
-    if (item != null && item.duration == null && player.duration != null) {
-      mediaItem.add(item.copyWith(duration: player.duration));
+    if (item != null && item.duration == null && duration != null) {
+      mediaItem.add(item.copyWith(duration: duration));
     }
     playbackState.add(
       PlaybackState(
@@ -615,7 +697,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
           ProcessingState.completed => AudioProcessingState.completed,
         },
         playing: player.playing,
-        updatePosition: player.position,
+        updatePosition: position,
         bufferedPosition: player.bufferedPosition,
         speed: player.speed,
         queueIndex: player.currentIndex,

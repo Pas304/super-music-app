@@ -44,6 +44,7 @@ class VideoPanel extends StatelessWidget {
                             host,
                             track.uri,
                             (failed) => player.videoEnded(failed: failed),
+                            (playing) => player.videoPlaying.value = playing,
                           ),
                         ),
                       ),

@@ -20,24 +20,40 @@ class FakeEngine extends AudioPlayerPlatform {
 
   @override
   Future<LoadResponse> load(LoadRequest request) async {
-    final songs =
-        (request.audioSourceMessage as ConcatenatingAudioSourceMessage).children
-            .cast<UriAudioSourceMessage>();
-    final index = request.initialIndex ?? 0;
-    log.add('load ${Uri.parse(songs[index].uri).pathSegments.last}');
+    _songs = (request.audioSourceMessage as ConcatenatingAudioSourceMessage)
+        .children
+        .cast<UriAudioSourceMessage>();
+    final length = _report(request.initialIndex ?? 0);
+    return LoadResponse(duration: length);
+  }
+
+  @override
+  Future<SeekResponse> seek(SeekRequest request) async {
+    _report(request.index ?? 0);
+    return SeekResponse();
+  }
+
+  var _songs = <UriAudioSourceMessage>[];
+
+  Duration _report(int index) {
+    final name = Uri.parse(_songs[index].uri).pathSegments.last;
+    final length = Duration(
+      seconds: name == 'silence.wav' || name.startsWith('clip') ? 30 : 180,
+    );
+    log.add('load $name');
     _events.add(
       PlaybackEventMessage(
         processingState: ProcessingStateMessage.ready,
         updateTime: DateTime.now(),
         updatePosition: Duration.zero,
         bufferedPosition: Duration.zero,
-        duration: const Duration(minutes: 3),
+        duration: length,
         icyMetadata: null,
         currentIndex: index,
         androidAudioSessionId: null,
       ),
     );
-    return LoadResponse(duration: const Duration(minutes: 3));
+    return length;
   }
 
   @override
@@ -96,10 +112,12 @@ class FakePlatform extends JustAudioPlatform {
 
 /// Looks an address up only when the test says so.
 class SlowProvider implements MusicProvider {
+  SlowProvider([this.id = 'local']);
+
   final lookups = <String, Completer<void>>{};
 
   @override
-  String get id => 'local';
+  final String id;
   @override
   String get name => 'Slow';
   @override
@@ -111,8 +129,13 @@ class SlowProvider implements MusicProvider {
   }
 }
 
-Track song(String name) =>
-    Track(id: 'local:$name', providerId: 'local', title: name, uri: name);
+Track song(String name, {String source = 'local'}) => Track(
+  id: '$source:$name',
+  providerId: source,
+  title: name,
+  uri: name,
+  duration: const Duration(minutes: 3),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -191,5 +214,75 @@ void main() {
     await found('a');
     expect(loaded(), ['load b']);
     expect(player.player.playing, isTrue);
+  });
+
+  test('a 30-second clip is refused for another version', () async {
+    provider.lookups['full'] = Completer()..complete();
+    player.findElsewhere = (_) async => song('full');
+    unawaited(player.playTracks([song('clip')]));
+    await found('clip');
+    expect(player.track?.title, 'full');
+    expect(player.duration, const Duration(minutes: 3));
+    expect(player.player.playing, isTrue);
+
+    // Known by now, so not even loaded; and never played if it is all there is.
+    platform.log.clear();
+    player.findElsewhere = (_) async => null;
+    final error = player.errors.first;
+    await player.playTracks([song('clip')]);
+    expect(loaded(), isEmpty);
+    expect(platform.log, isNot(contains('play')));
+    expect(await error, contains('short clip'));
+  });
+
+  test('browsers: the tap shows the song, never the silence in its '
+      'place', () async {
+    final youTube = SlowProvider('invidious_piped');
+    final browser = PlayerHandler(
+      ProviderRegistry()
+        ..register(provider)
+        ..register(youTube),
+      await MusicDatabase.open(
+        databaseFactoryFfiNoIsolate,
+        inMemoryDatabasePath,
+      ),
+      cacheDir: '',
+      artUri: (_) => null,
+      browser: true,
+    );
+    Track late(String name) => song(name, source: 'invidious_piped');
+
+    provider.lookups['a'] = Completer()..complete();
+    // The next song has no server, so another source is found ahead of time.
+    browser.findElsewhere = (_) async => null;
+    unawaited(browser.playTracks([song('a'), late('b')], index: 0));
+    await settle();
+    expect(browser.isLoaded, isTrue);
+
+    unawaited(browser.playTracks([song('a'), late('b')], index: 1));
+    await settle();
+    expect(browser.track?.title, 'b');
+    expect(browser.duration, const Duration(minutes: 3));
+    expect(browser.starting.value, isTrue);
+    expect(browser.isLoaded, isFalse);
+
+    // No server and no other source: YouTube's own player.
+    youTube.lookups['b']!.completeError('down');
+    await settle();
+    expect(browser.video.value?.title, 'b');
+    expect(browser.track?.title, 'b');
+    expect(browser.duration, const Duration(minutes: 3));
+    expect(browser.player.playing, isFalse);
+
+    // A song picked while the silence is loaded is not taken for a clip.
+    youTube.lookups['c'] = Completer()..complete();
+    await browser.playTracks([song('a'), late('b'), late('c')], index: 0);
+    await browser.player.seek(Duration.zero, index: 1);
+    await settle();
+    await browser.playTracks([late('b'), late('c')], index: 1);
+    await settle();
+    expect(browser.video.value, isNull);
+    expect(browser.isLoaded, isTrue);
+    expect(browser.track?.title, 'c');
   });
 }

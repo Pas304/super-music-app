@@ -95,7 +95,7 @@ void main() {
       results[registry['broken']],
       throwsA(isA<SocketException>()),
     );
-    expect((await results[local]!).tracks.single.id, '1');
+    expect((await results[local]!).single.id, '1');
     registry.disabled.add('broken');
     expect(registry.search('0%').keys, [local]);
     expect(() => registry.register(local), throwsArgumentError);

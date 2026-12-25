@@ -217,6 +217,7 @@ void main() {
     expect((track.artist, track.title), ('Daft Punk', 'One More Time'));
     expect(asked, isNot(contains('closed.example')));
 
+    await provider.resolve(track);
     asked.clear();
     expect('${await provider.resolve(track)}', 'https://good.example/high');
     expect(asked, ['good.example']); // The one that worked is reused.
@@ -233,6 +234,9 @@ void main() {
             : http.Response('disabled', 403),
       ),
     );
+    // The first search does not wait to find out.
+    final track = (await provider.search('song')).single;
+    await expectLater(provider.resolve(track), throwsA(anything));
     await expectLater(
       provider.search('song'),
       throwsA(isA<ProviderException>()),

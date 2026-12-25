@@ -107,7 +107,7 @@ class _TrackPicker extends StatefulWidget {
 
 class _TrackPickerState extends State<_TrackPicker> {
   late String _query = '${widget.song.artist} ${widget.song.title}'.trim();
-  Map<MusicProvider, Future<ProviderResult>>? _results;
+  Map<MusicProvider, Future<List<Track>>>? _results;
 
   @override
   void didChangeDependencies() {
@@ -173,11 +173,8 @@ class _TrackPickerState extends State<_TrackPicker> {
     );
   }
 
-  Widget _section(
-    MusicProvider provider,
-    AsyncSnapshot<ProviderResult> snapshot,
-  ) {
-    final tracks = snapshot.data?.tracks.take(8) ?? const <Track>[];
+  Widget _section(MusicProvider provider, AsyncSnapshot<List<Track>> snapshot) {
+    final tracks = snapshot.data?.take(8) ?? const <Track>[];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
