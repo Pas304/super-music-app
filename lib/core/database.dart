@@ -434,10 +434,10 @@ class MusicDatabase {
       final wanted = <String, Track?>{};
       for (final MapEntry(key: name, value: song) in playlist.songs.entries) {
         final mine = here[name];
-        final better =
-            mine == null ||
-            mine.providerId != 'local' && isBetter(song, songOf(mine));
-        final track = better ? trackOf(song) ?? mine : mine;
+        // What was combined already chose between the two devices' uploads.
+        final track = mine?.providerId == 'local'
+            ? mine
+            : trackOf(song) ?? mine;
         // A playlist holds an upload once: the second song stays missing.
         wanted[name] = track != null && used.add(track.id) ? track : null;
       }

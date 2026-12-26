@@ -178,6 +178,46 @@ void main() {
     expect(server.versions.join(), isNot(contains(FakeSupabase.password)));
   });
 
+  test('a corrected song reaches the other device and stays', () async {
+    Track upload(String source, String id, String title) => Track(
+      id: '$source:$id',
+      providerId: source,
+      title: title,
+      artist: 'Band',
+      duration: const Duration(seconds: 200),
+      uri: id,
+    );
+    Future<List<String>> ids(MusicDatabase db) async => [
+      for (final t in await db.playlistTracks(await idOf(db, 'Mix'))) t.id,
+    ];
+    final wrong = [
+      upload('soundcloud', 'mashup', 'One'),
+      upload('soundcloud', 'cover', 'Two'),
+    ];
+    await pc.importPlaylist('Mix', [
+      for (final t in wrong)
+        (title: t.title, artist: t.artist, duration: t.duration),
+    ], wrong);
+    for (final device in [pcSync, phoneSync]) {
+      await device.signIn('me@example.com', FakeSupabase.password);
+    }
+    await syncAll();
+
+    await pc.replaceTrack(
+      'soundcloud:mashup',
+      upload('invidious_piped', 'studio', 'One'),
+    );
+    await phone.replaceTrack(
+      'soundcloud:cover',
+      upload('soundcloud', 'studio', 'Two'),
+    );
+    await syncAll();
+    await syncAll();
+    final right = ['invidious_piped:studio', 'soundcloud:studio'];
+    expect(await ids(pc), right);
+    expect(await ids(phone), right);
+  });
+
   test('a new, empty device takes everything and removes nothing', () async {
     await pc.addToPlaylist(await pc.createPlaylist('Mix'), [song('A')]);
     await pcSync.signIn('me@example.com', FakeSupabase.password);

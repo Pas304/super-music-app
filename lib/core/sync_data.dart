@@ -222,6 +222,24 @@ Set<String> _mergeKeys(
     if (!old.contains(key)) key,
 };
 
+String? _upload(Map<String, Object?>? song) =>
+    (song?['track'] as Map?)?['id'] as String?;
+
+/// Whether to stream [mine]: a device that changed the song since [old] wins,
+/// or else a corrected song would be undone by the other device.
+bool _keepsMine(
+  Map<String, Object?>? old,
+  Map<String, Object?> mine,
+  Map<String, Object?> theirs,
+) {
+  final before = _upload(old);
+  bool changed(Map<String, Object?> song) =>
+      before != null && _upload(song) != null && _upload(song) != before;
+  return changed(mine) == changed(theirs)
+      ? isBetter(mine, theirs)
+      : changed(mine);
+}
+
 Songs _mergeSongs(Songs old, Songs local, Songs remote) => {
   for (final key in _mergeKeys(
     old.keys.toSet(),
@@ -230,7 +248,7 @@ Songs _mergeSongs(Songs old, Songs local, Songs remote) => {
   ))
     key: switch ((local[key], remote[key])) {
       (final mine?, final theirs?) => {
-        ...isBetter(mine, theirs) ? mine : theirs,
+        ..._keepsMine(old[key], mine, theirs) ? mine : theirs,
         if (_at(mine) > _at(theirs)) 'at': _at(mine),
       },
       (final mine, final theirs) => (mine ?? theirs)!,
