@@ -212,7 +212,18 @@ void main() {
     expect(matchScore(hello, track('Hello (Live)', 'Adele')), isNull);
     expect(matchScore(hello, track('Hello', 'Lionel Richie')), isNull);
     expect(matchScore(hello, track('Hello', 'Adele', 260)), isNull);
-    expect(matchScore(hello, track('Hello Goodbye', 'Adele')), greaterThan(0));
+    expect(matchScore(hello, track('Hello Goodbye', 'Adele')), isNull);
+    expect(matchScore(hello, track('Hello', 'Adele', 216)), isNull);
+    expect(matchScore(hello, track('Hello', 'AdeleVEVO', 210)), 10);
+    // The singer has to be named apart from the song's own title.
+    final queen = song('Killer Queen', 'Queen', 200);
+    expect(matchScore(queen, track('Killer Queen', 'Some Band')), isNull);
+    expect(broadScore(queen, track('Killer Queen', 'Some Band')), isNull);
+    expect(matchScore(queen, track('Killer Queen', 'Queen')), 0);
+    expect(matchScore(queen, track('Queen (Official)', 'Killer Queen')), 0);
+    expect(matchScore(queen, track('Queen', 'Someone X Killer Queen')), isNull);
+    final mind = song('Bad State of Mind', 'Band', 200);
+    expect(broadScore(mind, track('State of Grace', 'Band')), isNull);
     final gong = song('Bang a Gong (Get It On)', 'T. Rex', 266);
     final upload = track('Get It On (Official Video)', 'T. Rex', 264);
     expect(matchScore(gong, upload), isNull);

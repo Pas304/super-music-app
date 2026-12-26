@@ -354,7 +354,8 @@ List<ImportedSong> _parseM3u(String text) {
 /// null means no source has it. Calls [onProgress] after every song, and stops
 /// early once [cancelled] returns true. [unsure] receives the songs that were
 /// not found while a source was failing. An official release beats any other
-/// upload; with [officialOnly], others do not count at all.
+/// upload; with [officialOnly], others do not count at all. A song's upload in
+/// [current] stays its match if it holds up, or if its source is down.
 Future<List<Track?>> matchSongs(
   ProviderRegistry providers,
   List<ImportedSong> songs, {
@@ -363,6 +364,7 @@ Future<List<Track?>> matchSongs(
   Duration retryDelay = const Duration(seconds: 2),
   Set<int>? unsure,
   bool officialOnly = false,
+  List<Track>? current,
 }) async {
   final found = List<Track?>.filled(songs.length, null);
   final failures = <MusicProvider, int>{};
@@ -406,9 +408,14 @@ Future<List<Track?>> matchSongs(
     while (next < queue.length && !cancelled()) {
       final index = queue[next++];
       final song = songs[index];
+      final now = current?[index];
+      final sources = [
+        ...providers.enabled.where((p) => p.id == now?.providerId),
+        ...providers.enabled.where((p) => p.id != now?.providerId),
+      ];
       (Track, int)? best;
       for (final broad in [false, true]) {
-        for (final provider in providers.enabled) {
+        for (final provider in sources) {
           // A source that keeps failing would only slow the rest down.
           if ((failures[provider] ?? 0) >= 3) {
             uncertain.add(index);
@@ -421,13 +428,24 @@ Future<List<Track?>> matchSongs(
             if (score == null) continue;
             final official = track.official || track.providerId == 'local';
             if (officialOnly && !official) continue;
-            final rank = official ? score : score + 1000;
+            final rank = track.id == now?.id
+                ? -1
+                : official
+                ? score
+                : score + 1000;
             if (best == null || rank < best.$2) best = (track, rank);
           }
           if ((failures[provider] ?? 0) > 0) uncertain.add(index);
           if (best != null && best.$2 <= 5) break;
         }
         if (best != null || cancelled()) break;
+      }
+      if (now != null &&
+          best?.$1.id != now.id &&
+          sources.any(
+            (p) => p.id == now.providerId && (failures[p] ?? 0) > 0,
+          )) {
+        best = null;
       }
       found[index] = best == null ? null : asImported(song, best.$1);
       if (found[index] != null || secondTry || !uncertain.contains(index)) {
@@ -486,6 +504,8 @@ const _versions = {
   'acapella',
   'parody',
   'demo',
+  'concert',
+  'concerts',
   'loop',
   'hour',
 };
@@ -517,18 +537,92 @@ const _filler = {
   'official', 'video', 'audio', 'music', 'lyric', 'lyrics', 'visualizer', //
   'hd', 'hq', '4k', 'feat', 'ft', 'featuring', 'with', 'and', 'the', 'explicit',
   'remaster', 'remastered', 'original', 'version', 'mv', 'prod', 'topic',
+  'by',
 };
 
-/// How far [track] is from [song], in seconds of length plus a penalty for
-/// unexpected words; null if it is a different song or another version of it.
-int? matchScore(ImportedSong song, Track track) {
-  final title = _words(coreTitle(song.title));
+/// Whether the uploader or the title of [track] names [artist]. The song's own
+/// [title] does not count: "Killer Queen" need not be by Queen.
+bool _namesArtist(Track track, String artist, Set<String> title) {
+  final words = _words(artist).difference({'and'});
+  final uploader = _words(track.artist);
+  if ({
+    ...uploader,
+    ..._words(track.title).difference(title),
+  }.containsAll(words)) {
+    return true;
+  }
+  // "AdeleVEVO"
+  final name = words.join();
+  return name.length >= 4 && uploader.join().contains(name);
+}
+
+/// The parts of an upload's title that may be the song's name, without what
+/// says nothing about it.
+Iterable<Set<String>> _names(ImportedSong song, Track track) {
+  final noise = {
+    ..._filler,
+    ..._words(song.artist).difference(_words(song.title)),
+  };
+  return track.title
+      .split(
+        RegExp(
+          r'[()\[\]|]|\s[-–—]\s|\b(?:feat|ft|featuring|prod)\b',
+          caseSensitive: false,
+        ),
+      )
+      .map((part) => _words(part).difference(noise))
+      .where((words) => words.isNotEmpty);
+}
+
+/// Whether [track] is called what [song] is: "Hello Goodbye" is not "Hello".
+bool _sameTitle(ImportedSong song, Track track) {
+  final core = _words(coreTitle(song.title));
+  final title = core.difference(_filler);
+  if (title.isEmpty) return _words(track.title).containsAll(core);
+  final all = _words(song.title);
+  return _names(
+    song,
+    track,
+  ).any((name) => name.containsAll(title) && all.containsAll(name));
+}
+
+/// [track] with its title and artist the right way round: uploads are called
+/// "Song - Artist" about as often as "Artist - Song".
+Track _oriented(ImportedSong song, Track track) {
+  final title = _words(coreTitle(song.title)).difference(_filler);
   final artist = _words(firstArtist(song.artist));
+  final (called, by) = (_words(track.title), _words(track.artist));
+  if (title.isEmpty ||
+      artist.isEmpty ||
+      called.containsAll(title) ||
+      !by.containsAll(title) ||
+      !called.containsAll(artist)) {
+    return track;
+  }
+  return Track(
+    id: track.id,
+    providerId: track.providerId,
+    title: track.artist,
+    artist: track.title,
+    duration: track.duration,
+    uri: track.uri,
+  );
+}
+
+/// How far uploads of any kind may be from the song's official length.
+const _tolerance = 15;
+
+/// How far [upload] is from [song], in seconds of length plus a penalty for
+/// unexpected words; null if it is a different song or another version of it.
+int? matchScore(ImportedSong song, Track upload) {
+  final track = _oriented(song, upload);
+  final title = _words(coreTitle(song.title));
   final wanted = {..._words(song.title), ..._words(song.artist)};
   final foundTitle = _words(track.title);
-  final found = {...foundTitle, ..._words(track.artist)};
-  if (title.isEmpty || !found.containsAll(title)) return null;
-  if (!found.containsAll(artist)) return null;
+  if (title.isEmpty || !_sameTitle(song, track)) return null;
+  if (!_namesArtist(track, firstArtist(song.artist), _words(song.title))) {
+    return null;
+  }
   if (_otherVersion(song, track)) return null;
   final extra = foundTitle.difference(wanted);
   var off = 5;
@@ -536,9 +630,13 @@ int? matchScore(ImportedSong song, Track track) {
     off = (a - b).inSeconds.abs();
     // These are full of edits, so there only the album's length will do.
     const uploads = {'soundcloud', 'audius'};
-    if (off > (uploads.contains(track.providerId) ? 5 : 20)) return null;
+    if (off > (uploads.contains(track.providerId) ? 5 : _tolerance)) {
+      return null;
+    }
   } else if (track.duration case final length? when length.inSeconds <= 31) {
     return null; // A clip, most likely.
+  } else if (song.duration != null && track.providerId != 'local') {
+    return null; // Nothing to check it by.
   }
   return off + 3 * extra.difference(_filler).length;
 }
@@ -563,26 +661,31 @@ bool _otherVersion(ImportedSong song, Track track) {
 
 /// Like [matchScore] for titles that are worded differently: half of the title
 /// and any one of the artists will do, but then the length has to agree.
-int? broadScore(ImportedSong song, Track track) {
+int? broadScore(ImportedSong song, Track upload) {
+  final track = _oriented(song, upload);
   if ((song.duration, track.duration) case (final a?, final b?)) {
     final off = (a - b).inSeconds.abs();
     // The same name and artist may be a shorter or longer edit.
-    final sameName = setEquals(
-      _words(track.title).difference(_filler).difference(_words(song.artist)),
-      _words(coreTitle(song.title)).difference(_filler),
-    );
-    if (off > (sameName ? 15 : 5) || _otherVersion(song, track)) return null;
-    final found = {..._words(track.title), ..._words(track.artist)};
-    // Joined, so that "AdeleVEVO" counts as Adele.
-    final text = found.join(' ');
-    final hasArtist = artistNames(song.artist).map(_words).any((a) {
-      return a.isNotEmpty && a.every(text.contains);
-    });
-    final title = _words(song.title).difference(_filler);
-    if (!hasArtist || title.intersection(found).length * 2 < title.length) {
+    final name = _words(track.title)
+        .difference(_filler)
+        .difference(_words(song.artist));
+    final sameName = [
+      coreTitle(song.title),
+      song.title,
+    ].any((t) => setEquals(name, _words(t).difference(_filler)));
+    if (off > (sameName ? _tolerance : 5) || _otherVersion(song, track)) {
       return null;
     }
-    return title.isEmpty ? null : off;
+    final all = _words(song.title);
+    final title = all.difference(_filler);
+    final hasArtist = artistNames(song.artist)
+        .any((artist) => _namesArtist(track, artist, all));
+    final hasTitle =
+        _sameTitle(song, track) ||
+        _names(song, track).any(
+          (name) => all.containsAll(name) && name.length * 2 >= title.length,
+        );
+    return hasArtist && hasTitle && title.isNotEmpty ? off : null;
   }
   return null;
 }

@@ -18,7 +18,7 @@ On Windows, turn on Developer Mode first (`start ms-settings:developers`): Flutt
 | `lib/core` | Models, SQLite storage, app state |
 | `lib/audio` | Player, OS media controls, equalizer |
 | `lib/providers` | `MusicProvider` interface, registry, local files, SoundCloud, Audius, Piped/Invidious |
-| `lib/lyrics` | LRCLIB client and lyric parsers |
+| `lib/lyrics` | Lyrics from LRCLIB, then NetEase Cloud Music (its website's unofficial API), then lyrics.ovh; parsers |
 | `lib/theme`, `themes/` | Theme engine and built-in themes |
 | `lib/ui` | Adaptive shell and pages |
 | `packages/just_audio_media_kit` | Vendored audio bridge with a small equalizer patch |

@@ -227,8 +227,10 @@ class _LyricsViewState extends State<LyricsView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _lyrics ??= AppScope.of(context).lyrics.forTrack(widget.track);
+    _lyrics ??= _load();
   }
+
+  Future<Lyrics?> _load() => AppScope.of(context).lyrics.forTrack(widget.track);
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
@@ -238,8 +240,19 @@ class _LyricsViewState extends State<LyricsView> {
         return const Center(child: CircularProgressIndicator());
       }
       if (snapshot.hasError) {
-        return const Center(
-          child: Text('Lyrics are unavailable. Are you offline?'),
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('The lyrics did not load.'),
+              TextButton(
+                onPressed: () => setState(() {
+                  _lyrics = _load();
+                }),
+                child: const Text('Try again'),
+              ),
+            ],
+          ),
         );
       }
       final lyrics = snapshot.data;
@@ -247,11 +260,22 @@ class _LyricsViewState extends State<LyricsView> {
         return KaraokeView(lyrics, large: widget.large);
       }
       if (lyrics != null && lyrics.plain.isNotEmpty) {
+        final text = Theme.of(context).textTheme;
         return SingleChildScrollView(
-          child: Center(child: Text(lyrics.plain, textAlign: TextAlign.center)),
+          padding: const EdgeInsets.all(16),
+          child: Center(
+            child: Text(
+              lyrics.plain,
+              textAlign: TextAlign.center,
+              style: (widget.large ? text.titleLarge : text.titleMedium)
+                  ?.copyWith(height: 1.6),
+            ),
+          ),
         );
       }
-      return const Center(child: Text('No lyrics found.'));
+      return const Center(
+        child: Text('Nobody has written down the lyrics of this song yet.'),
+      );
     },
   );
 }

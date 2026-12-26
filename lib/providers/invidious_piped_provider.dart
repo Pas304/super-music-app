@@ -19,6 +19,7 @@ class InvidiousPipedProvider
         CollectionProvider,
         ConfigurableProvider,
         RadioProvider,
+        LookupProvider,
         BandwidthProvider {
   InvidiousPipedProvider({http.Client? client})
     : _client = client ?? http.Client();
@@ -79,6 +80,31 @@ class InvidiousPipedProvider
     // Browsers have YouTube's own player as well.
     if (!kIsWeb && tracks.isNotEmpty) _requireStreams(tracks.first);
     return tracks;
+  }
+
+  /// From YouTube's official embedding service, which does not say the length.
+  @override
+  Future<Track?> lookup(Track track) async {
+    try {
+      final video = await getJson(
+        _client,
+        Uri.https('www.youtube.com', '/oembed', {
+          'format': 'json',
+          'url': 'https://www.youtube.com/watch?v=${track.uri}',
+        }),
+      ) as Map;
+      return _track(
+        track.uri,
+        '${video['title']}',
+        '${video['author_name']}',
+        track.duration?.inSeconds ?? 0,
+        track.art,
+      );
+    } on ProviderException catch (error) {
+      // Removed, private or not allowed outside YouTube.
+      if (const {400, 401, 403, 404}.contains(error.statusCode)) return null;
+      rethrow;
+    }
   }
 
   /// The "Songs" of YouTube Music: studio versions that labels delivered.

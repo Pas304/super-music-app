@@ -91,4 +91,17 @@ test('relays only the catalogue lookups that the app makes', async (t) => {
     assert.equal((await ask(`deezer=${encodeURIComponent(path)}`)).status, 400);
   }
   assert.equal(asked.length, 3);
+
+  await ask('lyrics=lrclib/search&track_name=a%26b&artist_name=c');
+  await ask('lyrics=netease/song/lyric&id=1&lv=1');
+  await ask('lyrics=ovh&artist=AC%2FDC&title=T.N.T.');
+  assert.deepEqual(asked.slice(3).map((a) => a[1]), [
+    'lrclib.net/api/search?track_name=a%26b&artist_name=c',
+    'music.163.com/api/song/lyric?id=1&lv=1',
+    'api.lyrics.ovh/v1/AC%2FDC/T.N.T.',
+  ]);
+  for (const source of ['lrclib/publish', 'netease/../x', 'constructor', 'ovh']) {
+    assert.equal((await ask(`lyrics=${encodeURIComponent(source)}`)).status, 400);
+  }
+  assert.equal(asked.length, 6);
 });

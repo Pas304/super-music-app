@@ -41,6 +41,19 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
     }
   }
 
+  Future<void> _reverify(AppController app) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final result = await app.reverify(again: true);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          'Songs checked: ${result.checked}. Replaced: ${result.fixed}. '
+          'Not confirmed, left as they are: ${result.unsure}',
+        ),
+      ),
+    );
+  }
+
   Future<void> _delete(AppController app, Playlist playlist) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -105,7 +118,27 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
             tracks: tracks,
             backLabel: 'All playlists',
             onBack: () => setState(() => _open = null),
-            notice: open.missingCount + youTube == 0
+            menu: PopupMenuButton<void>(
+              tooltip: 'More for ${open.name}',
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  enabled: app.checking == null && app.migration == null,
+                  onTap: () => _reverify(app),
+                  child: const Text('Re-verify & Fix All Playlist Tracks'),
+                ),
+              ],
+            ),
+            notice: app.checking != null
+                ? ListTile(
+                    leading: const Icon(Icons.fact_check_outlined),
+                    title: const Text(
+                      'Checking that every song is the right one',
+                    ),
+                    subtitle: Text(
+                      '${app.checking!.done} of ${app.checking!.total}',
+                    ),
+                  )
+                : open.missingCount + youTube == 0
                 ? null
                 : ListTile(
                     leading: const Icon(Icons.search_off),

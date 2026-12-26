@@ -137,8 +137,17 @@ void main() {
           return http.Response.bytes(
             utf8.encode(
               jsonEncode([
-                {'duration': 240.0, 'syncedLyrics': '[00:01.00]Wrong'},
-                {'duration': 101.0, 'syncedLyrics': '[00:01.00]Café'},
+                for (final (artist, length, words) in [
+                  ('Unknown artist', 240.0, 'Wrong length'),
+                  ('Somebody else', 100.0, 'Wrong artist'),
+                  ('Unknown artist', 101.0, 'Café'),
+                ])
+                  {
+                    'trackName': 'Song',
+                    'artistName': artist,
+                    'duration': length,
+                    'syncedLyrics': '[00:01.00]$words',
+                  },
               ]),
             ),
             200,
@@ -150,4 +159,66 @@ void main() {
       expect(calls, 2);
     },
   );
+
+  test('lyrics come from the next source that has the song', () async {
+    final asked = <String>[];
+    var netEase = true;
+    final service = LyricsService(
+      db,
+      client: MockClient((request) async {
+        final url = request.url;
+        asked.add('${url.path} ${url.queryParameters['track_name'] ?? ''}');
+        Object? answer = const <Object>[];
+        if (url.path == '/api/get') return http.Response('{}', 404);
+        if (url.path == '/api/search/get') {
+          answer = {
+            'code': netEase ? 200 : -460,
+            'result': {
+              'songs': [
+                for (final (id, artist) in [(1, 'Tribute'), (2, 'Band')])
+                  {
+                    'id': id,
+                    'name': 'Teeth (Interlude)',
+                    'artists': [
+                      {'name': artist},
+                    ],
+                    'duration': 99000,
+                  },
+              ],
+            },
+          };
+        } else if (url.path == '/api/song/lyric') {
+          expect(url.queryParameters['id'], '2');
+          answer = {
+            'code': 200,
+            'lrc': {
+              'lyric':
+                  '[00:00.00] 作词 : Someone\n[00:01.00]One\n'
+                  '[00:02.00]Two\n[00:03.00]Three',
+            },
+          };
+        } else if (url.host == 'api.lyrics.ovh') {
+          expect(url.pathSegments, ['v1', 'Band', 'Teeth']);
+          answer = {'lyrics': 'Plain words'};
+        }
+        return http.Response.bytes(utf8.encode(jsonEncode(answer)), 200);
+      }),
+    );
+    Track teeth(String id) => Track(
+      id: id,
+      providerId: 'x',
+      title: 'Teeth (Interlude) [Official Audio]',
+      artist: 'Band & Friend',
+      duration: const Duration(seconds: 100),
+      uri: id,
+    );
+    final timed = (await service.forTrack(teeth('a')))!;
+    expect(timed.lines.map((line) => line.text), ['One', 'Two', 'Three']);
+    expect(asked, contains('/api/search Teeth'));
+
+    netEase = false;
+    expect((await service.forTrack(teeth('b')))!.plain, 'Plain words');
+    // NetEase was down, so timed lyrics may still turn up.
+    expect(await db.lyrics('b'), isNull);
+  });
 }

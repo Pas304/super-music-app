@@ -90,6 +90,9 @@ class AppController extends ChangeNotifier {
   /// How far [leaveYouTube] is; null when it is not running.
   ({int done, int total})? migration;
 
+  /// How far [reverify] is; null when it is not running.
+  ({int done, int total})? checking;
+
   /// Whose page is open over the others, if any.
   String? artist;
 
@@ -352,7 +355,7 @@ class AppController extends ChangeNotifier {
     bool again = false,
     Duration retryDelay = const Duration(seconds: 2),
   }) async {
-    if (migration != null) return 0;
+    if (migration != null || checking != null) return 0;
     final sources = ProviderRegistry();
     providers.enabled
         .where((source) => source.id != youTube)
@@ -422,6 +425,139 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     }
     return moved;
+  }
+
+  /// Checks that saved songs are what their title, artist and official length
+  /// say, and puts the right one in place of any that is not. A song that no
+  /// source has stays as it is. Each is checked once, unless [again].
+  Future<({int checked, int fixed, int unsure})> reverify({
+    bool again = false,
+    Duration retryDelay = const Duration(seconds: 2),
+  }) async {
+    if (checking != null || migration != null) {
+      return (checked: 0, fixed: 0, unsure: 0);
+    }
+    final done = {
+      if (await db.setting('checked_songs') case final String saved)
+        ...(jsonDecode(saved) as List).cast<String>(),
+    };
+    final songs = [
+      for (final track in await db.tasteTracks())
+        if (track.providerId != 'local' && (again || !done.contains(track.id)))
+          track,
+    ];
+    var (checked, fixed, unknown) = (0, 0, 0);
+    try {
+      // In batches, so that closing the app loses little.
+      for (var start = 0; start < songs.length; start += 12) {
+        checking = (done: start, total: songs.length);
+        notifyListeners();
+        final batch = songs.skip(start).take(12).toList();
+        final releases = await Future.wait(batch.map(_official));
+        final wanted = [
+          for (final (i, track) in batch.indexed)
+            (
+              title: track.title,
+              artist: track.artist,
+              duration: releases[i]?.duration ?? track.duration,
+            ),
+        ];
+        final right = await Future.wait([
+          for (final (i, track) in batch.indexed) _isRight(track, wanted[i]),
+        ]);
+        final wrong = [
+          for (final (i, ok) in right.indexed)
+            if (ok == false) i,
+        ];
+        final missed = <int>{};
+        final matches = await matchSongs(
+          providers,
+          [for (final i in wrong) wanted[i]],
+          onProgress: (_, _) {},
+          cancelled: () => false,
+          unsure: missed,
+          retryDelay: retryDelay,
+          current: [for (final i in wrong) batch[i]],
+        );
+        final found = {
+          for (final (at, i) in wrong.indexed) i: matches[at],
+          for (final (i, ok) in right.indexed)
+            if (ok ?? false) i: batch[i],
+        };
+        final unsure = {
+          for (final at in missed) wrong[at],
+          for (final (i, ok) in right.indexed)
+            if (ok == null) i,
+        };
+        var replaced = false;
+        for (final (i, track) in batch.indexed) {
+          if (unsure.contains(i)) continue;
+          final match = found[i];
+          if (match != null && match.id != track.id) {
+            // Its saved audio is of the wrong song too.
+            await player.removeDownload(track);
+            if (await db.cachedFile(track.id) != null) continue; // In use.
+            if (await db.replaceTrack(track.id, match)) {
+              if (releases[i] case final release?) {
+                await covers.save(match.id, release);
+              }
+              done.add(match.id);
+              fixed++;
+              replaced = true;
+            }
+          } else if (match == null) {
+            unknown++;
+          }
+          done.add(track.id);
+          checked++;
+        }
+        await db.saveSetting('checked_songs', jsonEncode(done.toList()));
+        if (replaced) {
+          recent = await db.recentTracks();
+          await refreshLibrary();
+        }
+        if (unsure.length == batch.length) break; // Offline.
+      }
+    } finally {
+      checking = null;
+      await refreshPlaylists();
+    }
+    return (checked: checked, fixed: fixed, unsure: unknown);
+  }
+
+  /// Whether [track] streams [song], going by what its source says about it.
+  /// Null if that source did not answer; false if it cannot say.
+  Future<bool?> _isRight(Track track, ImportedSong song) async {
+    if (!providers.has(track.providerId)) return false;
+    final source = providers[track.providerId];
+    if (source is! LookupProvider) return false;
+    try {
+      final real = await (source as LookupProvider).lookup(track);
+      return real != null &&
+          (matchScore(song, real) ?? broadScore(song, real)) != null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The official release of [track]; without its length if that is no help,
+  /// as the saved upload may be of another song.
+  Future<Release?> _official(Track track) async {
+    for (final duration in {track.duration, null}) {
+      try {
+        if (await covers.find((
+              title: track.title,
+              artist: track.artist,
+              duration: duration,
+            ))
+            case final release?) {
+          return release;
+        }
+      } catch (_) {
+        return null; // Offline or busy: its own length has to do.
+      }
+    }
+    return null;
   }
 
   /// The songs of a catalogue that a source has, under their official covers.

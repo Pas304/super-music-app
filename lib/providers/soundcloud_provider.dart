@@ -13,7 +13,7 @@ import 'music_provider.dart';
 /// It refuses requests from browsers, so the web version goes through
 /// `api/proxy.js` on its own server.
 class SoundCloudProvider
-    implements MusicProvider, RadioProvider, BandwidthProvider {
+    implements MusicProvider, RadioProvider, LookupProvider, BandwidthProvider {
   SoundCloudProvider({http.Client? client}) : _client = client ?? http.Client();
 
   final http.Client _client;
@@ -34,6 +34,17 @@ class SoundCloudProvider
   @override
   Future<List<Track>> similar(Track track) async =>
       _tracks(await _get('tracks/${track.uri}/related', {'limit': '20'}));
+
+  @override
+  Future<Track?> lookup(Track track) async {
+    try {
+      final json = await _get('tracks/${track.uri}');
+      return _streams(json).isEmpty ? null : _track(json);
+    } on ProviderException catch (error) {
+      if (error.statusCode == 404) return null;
+      rethrow;
+    }
+  }
 
   @override
   Future<Uri> resolve(Track track) async {

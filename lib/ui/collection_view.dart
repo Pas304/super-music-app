@@ -45,6 +45,7 @@ class CollectionView extends StatefulWidget {
     this.notice,
     this.removeLabel = '',
     this.onRemove,
+    this.menu,
   });
 
   final String title;
@@ -59,6 +60,9 @@ class CollectionView extends StatefulWidget {
   final Widget? notice;
   final String removeLabel;
   final void Function(Track track)? onRemove;
+
+  /// The ⋮ button next to the others.
+  final Widget? menu;
 
   @override
   State<CollectionView> createState() => _CollectionViewState();
@@ -189,6 +193,7 @@ class _CollectionViewState extends State<CollectionView> {
                       label: const Text('Add to queue'),
                     ),
                     ShuffleButton(tracks),
+                    ?widget.menu,
                   ],
                 ),
                 const SizedBox(height: 16),

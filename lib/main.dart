@@ -107,8 +107,10 @@ Future<void> main() async {
   await controller.cloud.sync();
   // Whoever switches YouTube on wants to keep it.
   if (!kIsWeb && providers.disabled.contains(AppController.youTube)) {
-    unawaited(controller.leaveYouTube());
+    await controller.leaveYouTube();
   }
+  // Songs saved before matching was strict.
+  unawaited(controller.reverify());
 }
 
 /// One engine on both platforms, so gapless and the equalizer behave the same.

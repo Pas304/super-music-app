@@ -3,10 +3,17 @@
 //   /api/proxy?stream=<track id>        the audio, with byte ranges
 //   /api/proxy?music=<query>            songs on YouTube Music
 //   /api/proxy?deezer=artist/1/top      Deezer's public catalogue
+//   /api/proxy?lyrics=lrclib/search     lyrics from LRCLIB, NetEase or lyrics.ovh
 // It fetches nothing else, so that it cannot be used to reach other sites.
 const API = 'https://api-v2.soundcloud.com/';
 const PATHS = /^(search\/tracks|tracks\/\d+(\/related)?)$/;
 const DEEZER = /^(search(\/artist)?|artist\/\d+\/(top|albums)|album\/\d+\/tracks)$/;
+const LYRICS = {
+  'lrclib/get': 'https://lrclib.net/api/get',
+  'lrclib/search': 'https://lrclib.net/api/search',
+  'netease/search/get': 'https://music.163.com/api/search/get',
+  'netease/song/lyric': 'https://music.163.com/api/song/lyric',
+};
 const CHUNK = 1 << 20;
 
 class HttpError extends Error {
@@ -208,13 +215,22 @@ async function searchDeezer(path, query) {
   return (await get(`https://api.deezer.com/${path}?${new URLSearchParams(query)}`)).json();
 }
 
+async function findLyrics(source, { artist, title, ...query }) {
+  if (source === 'ovh' && artist && title) {
+    const path = [artist, title].map(encodeURIComponent).join('/');
+    return (await get(`https://api.lyrics.ovh/v1/${path}`)).json();
+  }
+  if (!Object.hasOwn(LYRICS, source)) throw new HttpError(400, 'unknown request');
+  return (await get(`${LYRICS[source]}?${new URLSearchParams(query)}`)).json();
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Range');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   if (req.method === 'OPTIONS') return res.writeHead(204).end();
   const query = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams);
-  const { path, stream: id, light, music, deezer, ...rest } = query;
+  const { path, stream: id, light, music, deezer, lyrics, ...rest } = query;
   try {
     if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'only GET is allowed');
     if (/^\d+$/.test(id ?? '')) return await stream(req, res, id, light === '1');
@@ -222,14 +238,15 @@ module.exports = async (req, res) => {
     let keep = 86400;
     if (music) answer = await searchMusic(music);
     else if (deezer) answer = await searchDeezer(deezer, rest);
+    else if (lyrics) answer = await findLyrics(lyrics, rest);
     else if (PATHS.test(path ?? '')) {
       answer = await api(path, rest);
       keep = 300;
     } else throw new HttpError(400, 'unknown request');
     const body = JSON.stringify(answer);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    // Deezer's "too many requests" comes as a normal answer.
-    res.setHeader('Cache-Control', answer.error ? 'no-store' : `s-maxage=${keep}`);
+    // Deezer's and NetEase's refusals come as normal answers.
+    res.setHeader('Cache-Control', answer.error || (answer.code ?? 200) !== 200 ? 'no-store' : `s-maxage=${keep}`);
     res.end(body);
   } catch (error) {
     if (res.headersSent) return res.destroy();

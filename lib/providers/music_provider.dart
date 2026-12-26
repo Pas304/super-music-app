@@ -33,6 +33,12 @@ abstract interface class RadioProvider {
   Future<List<Track>> similar(Track track);
 }
 
+/// Can say what one of its tracks really is, whatever it was saved as.
+abstract interface class LookupProvider {
+  /// Null if it is gone or cannot be played.
+  Future<Track?> lookup(Track track);
+}
+
 /// Has charts for Home.
 abstract interface class ChartsProvider {
   Future<List<Collection>> topAlbums();
@@ -101,6 +107,7 @@ Future<Object?> getJson(
   Uri uri, {
   Object? body,
   Duration busyDelay = const Duration(seconds: 2),
+  Duration timeout = const Duration(seconds: 6),
 }) async {
   Future<http.Response> ask() async {
     final request = http.AbortableRequest(
@@ -113,10 +120,7 @@ Future<Object?> getJson(
         ..headers['Content-Type'] = 'application/json'
         ..body = jsonEncode(body);
     }
-    return client
-        .send(request)
-        .then(http.Response.fromStream)
-        .timeout(const Duration(seconds: 6));
+    return client.send(request).then(http.Response.fromStream).timeout(timeout);
   }
 
   var response = await ask();

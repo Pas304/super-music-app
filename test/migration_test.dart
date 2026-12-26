@@ -24,7 +24,7 @@ Track song(String title, String source, int seconds) => Track(
   uri: title,
 );
 
-class FakeSource implements MusicProvider {
+class FakeSource implements MusicProvider, LookupProvider {
   bool offline = false;
   int searches = 0;
 
@@ -37,6 +37,12 @@ class FakeSource implements MusicProvider {
     searches++;
     if (offline) throw const SocketException('down');
     return [song('Known', id, 200)];
+  }
+
+  @override
+  Future<Track?> lookup(Track track) async {
+    if (offline) throw const SocketException('down');
+    return track.uri == 'Gone' ? null : song(track.uri, id, 200);
   }
 
   @override
@@ -117,14 +123,13 @@ void main() {
     }
   });
 
-  test('leaving YouTube moves what it can and loses nothing', () async {
-    final source = FakeSource();
+  AppController controller(FakeSource source) {
     final local = LocalProvider(db, root: '', artDir: '');
     final providers = ProviderRegistry()
       ..register(local)
       ..register(source)
       ..disabled.add(AppController.youTube);
-    final app = AppController(
+    return AppController(
       db: db,
       providers: providers,
       local: local,
@@ -135,6 +140,54 @@ void main() {
         AppTheme.parse(File('themes/midnight.json').readAsStringSync()),
       ],
     );
+  }
+
+  test('checking replaces wrong songs only, and each once', () async {
+    final source = FakeSource();
+    final app = controller(source);
+    // Another song under the right name, as a loose match saved it.
+    final wrong = Track(
+      id: 'soundcloud:Other',
+      providerId: 'soundcloud',
+      title: 'Known',
+      artist: 'Band',
+      duration: const Duration(seconds: 320),
+      uri: 'Other',
+    );
+    // Right, although no search shows it.
+    final rare = song('Rare', 'soundcloud', 200);
+    final gone = song('Gone', 'soundcloud', 200);
+    final id = await db.createPlaylist('Mix');
+    await db.addToPlaylist(id, [wrong, rare, gone]);
+    await db.setLiked(wrong, true);
+    await db.addCachedTrack(wrong, 'no such file', 1);
+
+    source.offline = true;
+    var result = await app.reverify(retryDelay: Duration.zero);
+    expect(result, (checked: 0, fixed: 0, unsure: 0));
+
+    source.offline = false;
+    result = await app.reverify(retryDelay: Duration.zero);
+    expect(result, (checked: 3, fixed: 1, unsure: 1));
+    expect((await db.playlistTracks(id)).map((t) => t.id), [
+      'soundcloud:Known',
+      rare.id,
+      gone.id,
+    ]);
+    expect((await db.likedTracks()).single.id, 'soundcloud:Known');
+    // The wrong song's audio must not play as the right one.
+    expect(await db.cachedFile('soundcloud:Known'), isNull);
+
+    source.searches = 0;
+    expect((await app.reverify()).checked, 0);
+    expect(source.searches, 0);
+    result = await app.reverify(again: true, retryDelay: Duration.zero);
+    expect(result, (checked: 3, fixed: 0, unsure: 1));
+  });
+
+  test('leaving YouTube moves what it can and loses nothing', () async {
+    final source = FakeSource();
+    final app = controller(source);
     // The upload has a 15 second intro, so only the album's length can match.
     final known = song('Known', AppController.youTube, 215);
     final rare = song('Rare', AppController.youTube, 100);

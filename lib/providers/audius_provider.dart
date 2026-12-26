@@ -10,6 +10,7 @@ class AudiusProvider
         DiscoveryProvider,
         CollectionProvider,
         RadioProvider,
+        LookupProvider,
         ChartsProvider {
   AudiusProvider({http.Client? client}) : _client = client ?? http.Client();
 
@@ -51,6 +52,10 @@ class AudiusProvider
   @override
   Future<List<Track>> similar(Track track) async =>
       _tracks(await _get('tracks/${track.uri}/related', {'limit': '20'}));
+
+  @override
+  Future<Track?> lookup(Track track) async =>
+      _tracks(await _get('tracks', {'id': track.uri})).firstOrNull;
 
   @override
   Future<Uri> resolve(Track track) async => _uri('tracks/${track.uri}/stream');
