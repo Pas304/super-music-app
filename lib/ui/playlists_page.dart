@@ -177,6 +177,15 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
               await app.db.removeFromPlaylist(open.id, track.id);
               await app.refreshPlaylists();
             },
+            // Liked songs go by when they were liked.
+            onReorder: open == _liked
+                ? null
+                : (tracks) async {
+                    await app.db.reorderPlaylist(open.id, [
+                      for (final track in tracks) track.id,
+                    ]);
+                    await app.refreshPlaylists();
+                  },
           );
         },
       );

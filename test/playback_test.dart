@@ -21,8 +21,7 @@ class FakeEngine extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     _songs = (request.audioSourceMessage as ConcatenatingAudioSourceMessage)
-        .children
-        .cast<UriAudioSourceMessage>();
+        .children;
     final length = _report(request.initialIndex ?? 0);
     return LoadResponse(duration: length);
   }
@@ -33,13 +32,23 @@ class FakeEngine extends AudioPlayerPlatform {
     return SeekResponse();
   }
 
-  var _songs = <UriAudioSourceMessage>[];
+  var _songs = <AudioSourceMessage>[];
 
   Duration _report(int index) {
-    final name = Uri.parse(_songs[index].uri).pathSegments.last;
-    final length = Duration(
-      seconds: name == 'silence.wav' || name.startsWith('clip') ? 30 : 180,
+    final (source, end) = switch (_songs[index]) {
+      ClippingAudioSourceMessage(:final child, :final end) => (child, end),
+      final other => (other as UriAudioSourceMessage, null),
+    };
+    final name = Uri.parse(source.uri).pathSegments.last;
+    final full = Duration(
+      seconds: switch (name) {
+        'silence.wav' || 'clip' => 30,
+        'twice' => 360,
+        'close' => 194,
+        _ => 180,
+      },
     );
+    final length = end != null && end < full ? end : full;
     log.add('load $name');
     _events.add(
       PlaybackEventMessage(
@@ -216,40 +225,58 @@ void main() {
     expect(player.player.playing, isTrue);
   });
 
-  test('a 30-second clip is refused for another version', () async {
-    provider.lookups['full'] = Completer()..complete();
-    player.findElsewhere = (_) async => song('full');
-    unawaited(player.playTracks([song('clip')]));
-    await found('clip');
-    expect(player.track?.title, 'full');
+  /// A player as in browsers, where no local proxy hides the addresses.
+  Future<PlayerHandler> inBrowser(MusicProvider online) async => PlayerHandler(
+    ProviderRegistry()
+      ..register(provider)
+      ..register(online),
+    await MusicDatabase.open(databaseFactoryFfiNoIsolate, inMemoryDatabasePath),
+    cacheDir: '',
+    artUri: (_) => null,
+    browser: true,
+  );
+
+  test('a clip or a loop is refused for another version', () async {
+    final online = SlowProvider('soundcloud');
+    final player = await inBrowser(online);
+    for (final name in ['clip', 'twice', 'close', 'full']) {
+      online.lookups[name] = Completer()..complete();
+    }
+    Track upload(String name) => song(name, source: 'soundcloud');
+    for (final wrong in ['clip', 'twice']) {
+      player.findElsewhere = (_) async => upload('full');
+      await player.playTracks([upload(wrong)]);
+      expect(player.track?.title, 'full');
+      expect(player.duration, const Duration(minutes: 3));
+      expect(player.player.playing, isTrue);
+
+      // Known by now, so not even loaded; never played if it is all there is.
+      platform.log.clear();
+      player.findElsewhere = (_) async => null;
+      final error = player.errors.first;
+      await player.playTracks([upload(wrong)]);
+      expect(loaded(), isEmpty);
+      expect(platform.log, isNot(contains('play')));
+      expect(await error, contains('another length'));
+    }
+    await player.playTracks([upload('close')]);
+    expect(player.track?.title, 'close');
+  });
+
+  test("Safari's doubled length of a YouTube file is cut off", () async {
+    final youTube = SlowProvider('invidious_piped');
+    final player = await inBrowser(youTube);
+    youTube.lookups['twice'] = Completer()..complete();
+    await player.playTracks([song('twice', source: 'invidious_piped')]);
+    expect(player.track?.title, 'twice');
     expect(player.duration, const Duration(minutes: 3));
     expect(player.player.playing, isTrue);
-
-    // Known by now, so not even loaded; and never played if it is all there is.
-    platform.log.clear();
-    player.findElsewhere = (_) async => null;
-    final error = player.errors.first;
-    await player.playTracks([song('clip')]);
-    expect(loaded(), isEmpty);
-    expect(platform.log, isNot(contains('play')));
-    expect(await error, contains('short clip'));
   });
 
   test('browsers: the tap shows the song, never the silence in its '
       'place', () async {
     final youTube = SlowProvider('invidious_piped');
-    final browser = PlayerHandler(
-      ProviderRegistry()
-        ..register(provider)
-        ..register(youTube),
-      await MusicDatabase.open(
-        databaseFactoryFfiNoIsolate,
-        inMemoryDatabasePath,
-      ),
-      cacheDir: '',
-      artUri: (_) => null,
-      browser: true,
-    );
+    final browser = await inBrowser(youTube);
     Track late(String name) => song(name, source: 'invidious_piped');
 
     provider.lookups['a'] = Completer()..complete();

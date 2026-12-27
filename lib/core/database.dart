@@ -269,6 +269,29 @@ class MusicDatabase {
         await batch.commit(noResult: true);
       });
 
+  /// Songs that are not in [trackIds] go last; missing ones keep their places.
+  Future<void> reorderPlaylist(int playlistId, List<String> trackIds) =>
+      _db.transaction((txn) async {
+        final rows = await txn.query(
+          'playlist_tracks',
+          where: 'playlist_id = ?',
+          whereArgs: [playlistId],
+          orderBy: 'position, rowid',
+        );
+        final saved = [for (final row in rows) row['track_id'] as String];
+        final order = {...trackIds.where(saved.contains), ...saved};
+        final batch = txn.batch();
+        for (final (i, id) in order.indexed) {
+          batch.update(
+            'playlist_tracks',
+            {'position': rows[i]['position']},
+            where: 'playlist_id = ? AND track_id = ?',
+            whereArgs: [playlistId, id],
+          );
+        }
+        await batch.commit(noResult: true);
+      });
+
   /// Puts [track] wherever the song [oldId] was: playlists, likes, history and
   /// its offline file. False, changing nothing, if a playlist already has both.
   Future<bool> replaceTrack(String oldId, Track track) =>

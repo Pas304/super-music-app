@@ -648,9 +648,6 @@ Track _oriented(ImportedSong song, Track track) {
   );
 }
 
-/// How far uploads of any kind may be from the song's official length.
-const _tolerance = 15;
-
 /// How far [upload] is from [song], in seconds of length plus a penalty for
 /// unexpected words; null if it is a different song or another version of it.
 int? matchScore(ImportedSong song, Track upload) {
@@ -668,7 +665,7 @@ int? matchScore(ImportedSong song, Track upload) {
   if ((song.duration, track.duration) case (final a?, final b?)) {
     off = (a - b).inSeconds.abs();
     // Among edits only the album's length will do.
-    if (off > (_uploads.contains(track.providerId) ? 5 : _tolerance)) {
+    if (off > (_uploads.contains(track.providerId) ? 5 : lengthTolerance)) {
       return null;
     }
   } else if (track.duration case final length? when length.inSeconds <= 31) {
@@ -716,7 +713,7 @@ int? broadScore(ImportedSong song, Track upload) {
       coreTitle(song.title),
       song.title,
     ].any((t) => setEquals(name, _words(t).difference(_filler)));
-    if (off > (sameName ? _tolerance : 5) ||
+    if (off > (sameName ? lengthTolerance : 5) ||
         _otherVersion(song, track) ||
         _isAltered(song, track)) {
       return null;

@@ -178,6 +178,35 @@ void main() {
     expect(server.versions.join(), isNot(contains(FakeSupabase.password)));
   });
 
+  test('a new order reaches the other device and stays', () async {
+    final mix = await pc.createPlaylist('Mix');
+    await pc.addToPlaylist(mix, [for (final t in 'ABCD'.split('')) song(t)]);
+    for (final device in [pcSync, phoneSync]) {
+      await device.signIn('me@example.com', FakeSupabase.password);
+    }
+    Future<void> reorder(MusicDatabase db, String order) async =>
+        db.reorderPlaylist(await idOf(db, 'Mix'), [
+          for (final t in order.split('')) song(t).id,
+        ]);
+    Future<void> expectOrder(String order) async {
+      await syncAll();
+      for (final db in [pc, phone]) {
+        expect((await library(db))['Mix']!.join(), order);
+      }
+    }
+
+    await reorder(pc, 'DABC');
+    await expectOrder('DABC');
+    // The other device moves songs too, while this one adds and removes some.
+    await reorder(phone, 'CDAB');
+    await pc.removeFromPlaylist(mix, song('A').id);
+    await pc.addToPlaylist(mix, [song('E')]);
+    await expectOrder('CDBE');
+    final saves = server.versions.length;
+    await syncAll();
+    expect(server.versions, hasLength(saves));
+  });
+
   test('a corrected song reaches the other device and stays', () async {
     Track upload(String source, String id, String title) => Track(
       id: '$source:$id',

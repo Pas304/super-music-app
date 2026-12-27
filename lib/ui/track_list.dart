@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/radio.dart';
 import '../providers/playlist_import.dart';
 import 'player_bar.dart';
+import 'shell.dart';
 
 String formatDuration(Duration d) {
   final seconds = (d.inSeconds % 60).toString().padLeft(2, '0');
@@ -237,6 +238,8 @@ class TrackList extends StatelessWidget {
     this.header,
     this.removeLabel = '',
     this.onRemove,
+    this.onReorder,
+    this.canDrag = true,
     this.shrinkWrap = false,
     this.sliver = false,
   });
@@ -251,6 +254,12 @@ class TrackList extends StatelessWidget {
   final String removeLabel;
   final void Function(Track track)? onRemove;
 
+  /// Lets the user drag songs, by a long press or by the handle on wide screens.
+  final void Function(int from, int to)? onReorder;
+
+  /// Whether [onReorder] is possible right now.
+  final bool canDrag;
+
   /// For a short list inside another scroll view.
   final bool shrinkWrap;
 
@@ -261,6 +270,7 @@ class TrackList extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final above = header == null ? 0 : 1;
+    final wide = MediaQuery.sizeOf(context).width >= AppShell.desktopWidth;
     return TrackBuilder(
       builder: (context, current) {
         Widget? row(BuildContext context, int i) {
@@ -285,11 +295,53 @@ class TrackList extends StatelessWidget {
                     onPressed: () => remove(track),
                   ),
                 TrackMenu(track),
+                if (onReorder != null && canDrag && wide)
+                  ReorderableDragStartListener(
+                    index: i - above,
+                    child: Tooltip(
+                      message: 'Drag to reorder',
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.grab,
+                        child: Icon(
+                          Icons.drag_handle,
+                          size: 20,
+                          color: Theme.of(context).colorScheme.outline,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           );
         }
 
+        if (onReorder case final reorder?) {
+          return ReorderableListView.builder(
+            buildDefaultDragHandles: false,
+            padding: listPadding(context),
+            header: header,
+            itemCount: tracks.length,
+            onReorderItem: (from, to) {
+              if (canDrag) reorder(from, to);
+            },
+            proxyDecorator: (child, _, animation) => AnimatedBuilder(
+              animation: animation,
+              builder: (context, child) => Material(
+                elevation: 12 * animation.value,
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+                child: child,
+              ),
+              child: child,
+            ),
+            itemBuilder: (context, i) => ReorderableDelayedDragStartListener(
+              key: ValueKey(tracks[i].id),
+              index: i,
+              enabled: canDrag,
+              child: row(context, i + above)!,
+            ),
+          );
+        }
         final count = tracks.length + above;
         if (sliver) {
           return SliverList.builder(itemCount: count, itemBuilder: row);

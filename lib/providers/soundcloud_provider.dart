@@ -114,7 +114,10 @@ class SoundCloudProvider
   List<Map<String, dynamic>> _streams(Map<String, dynamic> track) => [
     if (track['policy'] != 'SNIP' &&
         track['policy'] != 'BLOCK' &&
-        !isPreview(_length(track['full_duration']), _length(track['duration'])))
+        !isWrongLength(
+          _length(track['full_duration']),
+          _length(track['duration']),
+        ))
       for (final s
           in ((track['media'] as Map?)?['transcodings'] as List? ?? const [])
               .cast<Map<String, dynamic>>())

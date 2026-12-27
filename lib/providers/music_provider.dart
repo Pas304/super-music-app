@@ -78,13 +78,16 @@ class ProviderException implements Exception {
   String toString() => message;
 }
 
-/// Whether [length] is that of a clip from a song which lasts [full].
-bool isPreview(Duration? full, Duration? length) =>
+/// How many seconds a recording may be off a song's official length.
+const lengthTolerance = 15;
+
+/// Whether [length] is that of a clip, a loop or another version of a song which
+/// lasts [full].
+bool isWrongLength(Duration? full, Duration? length) =>
     full != null &&
     length != null &&
     length > Duration.zero &&
-    length < const Duration(minutes: 1) &&
-    full > const Duration(seconds: 90);
+    (full - length).abs() > const Duration(seconds: lengthTolerance);
 
 const userAgent = 'FlutterMusicPlayer/0.1';
 

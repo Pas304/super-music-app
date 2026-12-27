@@ -231,8 +231,8 @@ class InvidiousPipedProvider
       ) as Map;
       final seconds = json[server.piped ? 'duration' : 'lengthSeconds'];
       if (seconds is num &&
-          isPreview(track.duration, Duration(seconds: seconds.round()))) {
-        throw const ProviderException('it only has a clip');
+          isWrongLength(track.duration, Duration(seconds: seconds.round()))) {
+        throw const ProviderException('it has another length');
       }
       final formats =
           (json[server.piped ? 'audioStreams' : 'adaptiveFormats'] as List)

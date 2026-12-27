@@ -74,7 +74,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       }
       final song = source.tag as Track;
       // Loading it anew measures it for certain, and refuses it if need be.
-      if (isPreview(song.duration, event.duration)) _restart();
+      if (_isWrong(song, event.duration)) _restart();
     }, onError: (_) {});
     trackStream.listen((track) {
       mediaItem.add(track == null ? null : _item(track));
@@ -234,6 +234,12 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       source is UriAudioSource && source.uri == _silence;
   AudioSource? _lookedUp;
 
+  static const _wrongLength = 'only a version of another length is available';
+
+  /// The user's own files may play whatever their tags say.
+  static bool _isWrong(Track track, Duration? length) =>
+      track.providerId != 'local' && isWrongLength(track.duration, length);
+
   /// Gives the next song its address, or starts over at the current one if it
   /// still has none.
   void _lookUpLate() {
@@ -376,9 +382,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       sources.take(tracks.take(index).where(_queueable).length).nonNulls.length,
     );
     if (request != _request) return;
-    if (isPreview(selected.duration, length)) {
+    if (_isWrong(selected, length)) {
       _refused.add(selected.id);
-      throw const ProviderException('only a short clip of it is available');
+      throw const ProviderException(_wrongLength);
     }
     _loaded = request;
     if (_wanted) unawaited(player.play());
@@ -460,7 +466,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// expire, and free services should not get a request per queued track.
   Future<AudioSource> _source(Track track, {bool selected = false}) async {
     if (selected && _refused.contains(track.id)) {
-      throw const ProviderException('only a short clip of it is available');
+      throw const ProviderException(_wrongLength);
     }
     // Browsers save no files, and asking once per song of a queue takes long.
     final file = browser ? null : await _cachedFile(track);
@@ -471,7 +477,16 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final provider = _providers[track.providerId];
     // Browsers have no local proxy to look an address up late.
     if (browser || track.providerId == 'local') {
-      return AudioSource.uri(await provider.resolve(track), tag: track);
+      final uri = await provider.resolve(track);
+      // Safari takes YouTube's files for twice as long as they are, and would
+      // play silence after the song. The provider has checked the real length.
+      return _isLate(track) && track.duration != null
+          ? ClippingAudioSource(
+              child: ProgressiveAudioSource(uri),
+              end: track.duration,
+              tag: track,
+            )
+          : AudioSource.uri(uri, tag: track);
     }
     return LazyAudioSource(
       () => provider.resolve(track),

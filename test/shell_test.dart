@@ -271,6 +271,55 @@ void main() {
         await tap('Found Nobody Nowhere');
         expect(find.text('Every song has a match.'), findsOneWidget);
         await tap('Done');
+
+        List<String> rows() => [
+          for (final tile in tester.widgetList<TrackTile>(
+            find.byType(TrackTile).hitTestable(),
+          ))
+            tile.track.title,
+        ];
+        Future<void> drag(Finder what, Duration hold) async {
+          await tester.ensureVisible(what);
+          await tester.pump();
+          final gesture = await tester.startGesture(tester.getCenter(what));
+          await tester.pump(hold);
+          for (var i = 0; i < 10; i++) {
+            await gesture.moveBy(const Offset(0, 10));
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          await gesture.up();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 200)),
+          );
+          for (var i = 0; i < 5; i++) {
+            await tester.pump(const Duration(milliseconds: 200));
+          }
+          expect(tester.takeException(), isNull);
+        }
+
+        final id = controller.playlists.single.id;
+        Future<List<String>> saved() async => [
+          for (final track in (await tester.runAsync(
+            () => controller.db.playlistTracks(id),
+          ))!)
+            track.title,
+        ];
+        await tester.ensureVisible(find.byType(TrackTile).last);
+        await tester.pump();
+        final before = await saved();
+        await drag(
+          find.byType(TrackTile).hitTestable().first,
+          const Duration(seconds: 1),
+        );
+        expect(await saved(), [...before.reversed]);
+        expect(rows(), [...before.reversed]);
+        final handle = find.byTooltip('Drag to reorder').hitTestable();
+        expect(handle, phone ? findsNothing : findsNWidgets(2));
+        if (!phone) {
+          await drag(handle.first, Duration.zero);
+          expect(await saved(), before);
+        }
+        await tester.ensureVisible(find.text('All playlists'));
         await tap('All playlists');
       }, () => spotify);
       expect(find.text('Tracks: 2'), findsOneWidget);

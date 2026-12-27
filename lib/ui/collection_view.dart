@@ -45,6 +45,7 @@ class CollectionView extends StatefulWidget {
     this.notice,
     this.removeLabel = '',
     this.onRemove,
+    this.onReorder,
     this.menu,
   });
 
@@ -61,6 +62,9 @@ class CollectionView extends StatefulWidget {
   final String removeLabel;
   final void Function(Track track)? onRemove;
 
+  /// Saves a new order of [tracks]. Songs cannot be moved if null.
+  final void Function(List<Track> tracks)? onReorder;
+
   /// The ⋮ button next to the others.
   final Widget? menu;
 
@@ -71,9 +75,25 @@ class CollectionView extends StatefulWidget {
 class _CollectionViewState extends State<CollectionView> {
   String _filter = '';
 
+  /// [CollectionView.tracks] as the user left them, until the saved order is in.
+  List<Track>? _moved;
+
+  @override
+  void didUpdateWidget(CollectionView old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.tracks, widget.tracks)) _moved = null;
+  }
+
+  void _move(int from, int to) {
+    final tracks = [..._moved ?? widget.tracks];
+    tracks.insert(to, tracks.removeAt(from));
+    setState(() => _moved = tracks);
+    widget.onReorder!(tracks);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final tracks = widget.tracks;
+    final tracks = _moved ?? widget.tracks;
     final shown = _filter.isEmpty
         ? tracks
         : [
@@ -88,6 +108,8 @@ class _CollectionViewState extends State<CollectionView> {
       queue: tracks,
       removeLabel: widget.removeLabel,
       onRemove: widget.onRemove,
+      onReorder: widget.onReorder == null ? null : _move,
+      canDrag: _filter.isEmpty,
       header: Column(
         children: [
           _banner(context),
@@ -105,7 +127,7 @@ class _CollectionViewState extends State<CollectionView> {
   Widget _banner(BuildContext context) {
     final app = AppScope.of(context);
     final theme = Theme.of(context);
-    final tracks = widget.tracks;
+    final tracks = _moved ?? widget.tracks;
     final first = tracks.firstOrNull;
     final cover =
         widget.cover ??

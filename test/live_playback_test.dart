@@ -95,7 +95,6 @@ void main() {
             uri,
           ).timeout(const Duration(seconds: 20));
           final short =
-              isPreview(track.duration, length) ||
               (track.duration! - length).inSeconds.abs() > 5;
           if (short) clips.add('${track.title}: $length from ${track.id}');
           return '${track.providerId} $length';
@@ -134,7 +133,7 @@ void main() {
           '${song.title} – ${song.artist} (${song.duration}): '
           '${audio ?? "YouTube's own player, video ${found.uri} of ${found.duration}"}',
         );
-        expect(isPreview(song.duration, found.duration), isFalse);
+        expect(isWrongLength(song.duration, found.duration), isFalse);
         if (audio == null) expect(found.providerId, 'invidious_piped');
       }
 

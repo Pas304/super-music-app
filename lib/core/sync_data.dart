@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show listEquals;
+
 import 'models.dart';
 
 /// Songs by [songId], in order. A song looks like
@@ -240,12 +242,18 @@ bool _keepsMine(
       : changed(mine);
 }
 
+/// Whether [now] has the songs of [old] in another order.
+bool _isReordered(Songs old, Songs now) => !listEquals(
+  old.keys.where(now.containsKey).toList(),
+  now.keys.where(old.containsKey).toList(),
+);
+
+/// In the order of [remote], unless the user has reordered [local].
 Songs _mergeSongs(Songs old, Songs local, Songs remote) => {
-  for (final key in _mergeKeys(
-    old.keys.toSet(),
-    local.keys.toSet(),
-    remote.keys.toSet(),
-  ))
+  for (final key
+      in _isReordered(old, local)
+          ? _mergeKeys({...old.keys}, {...remote.keys}, {...local.keys})
+          : _mergeKeys({...old.keys}, {...local.keys}, {...remote.keys}))
     key: switch ((local[key], remote[key])) {
       (final mine?, final theirs?) => {
         ..._keepsMine(old[key], mine, theirs) ? mine : theirs,
