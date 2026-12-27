@@ -246,9 +246,40 @@ void main() {
     expect(broadScore(gong, upload2('Bang a Gong', 285)), isNull);
     expect(broadScore(gong, upload2('Bang a Gong Again', 275)), isNull);
     expect(matchScore(gong, upload2('Bang a Gong (X Flip)', 266)), isNull);
+    // A stranger's upload may hold nothing that is not accounted for.
+    Track fan(String title, String by) => Track(
+      id: title,
+      providerId: 'soundcloud',
+      title: title,
+      artist: by,
+      duration: const Duration(seconds: 200),
+      uri: title,
+    );
+    final plain = song('Hello (feat. Someone)', 'ADÉLE, Someone', 200);
+    for (final (title, by) in [
+      ('Hello', 'Adele'),
+      ('Hello', 'AdeleVEVO'),
+      ('Adele ft. Someone Hello (Clip Officiel) 2015.mp3', 'a fan'),
+      ('Hello (prod. Maker)', 'Adele'),
+    ]) {
+      expect(matchScore(plain, fan(title, by)), isNotNull, reason: title);
+    }
+    for (final (title, by) in [
+      ('Hello 432', 'Adele'),
+      ('Hello (Only Drums)', 'Adele'),
+      ('Hello', 'Mexican Adele'),
+      ('Hello (Adele)', 'Another Band'),
+      ('Hello', 'Another Band'),
+    ]) {
+      expect(matchScore(plain, fan(title, by)), isNull, reason: title);
+      expect(broadScore(plain, fan(title, by)), isNull, reason: title);
+    }
     final remix = song('Hello (Club Remix)', 'Adele', 200);
     expect(matchScore(remix, track('Hello', 'Adele')), isNull);
     expect(matchScore(remix, track('Hello (Club Remix)', 'Adele')), 0);
+    final slow = song('Hello - Slowed', 'Adele', 200);
+    expect(matchScore(slow, track('Hello (Slowed)', 'Adele')), 0);
+    expect(matchScore(slow, track('Hello (Super Slowed)', 'Adele')), isNull);
     expect(
       parseVideoTitle('Adele - Hello (Live Video)', '').title,
       'Hello (Live Video)',

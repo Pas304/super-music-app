@@ -183,6 +183,11 @@ void main() {
     expect(source.searches, 0);
     result = await app.reverify(again: true, retryDelay: Duration.zero);
     expect(result, (checked: 3, fixed: 0, unsure: 1));
+
+    // A device that has not checked yet may bring the wrong song back.
+    await db.replaceTrack('soundcloud:Known', wrong);
+    result = await app.reverify(retryDelay: Duration.zero);
+    expect(result, (checked: 1, fixed: 1, unsure: 0));
   });
 
   test('leaving YouTube moves what it can and loses nothing', () async {

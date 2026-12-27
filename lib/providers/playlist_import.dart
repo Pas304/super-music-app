@@ -540,6 +540,44 @@ const _filler = {
   'by',
 };
 
+/// Says nothing about the recording in a stranger's upload.
+const _harmless = {
+  ..._filler, 'mp3', 'wav', 'm4a', 'clip', 'officiel', 'full', 'song', //
+  'single', 'free', 'download', 'dl', 'high', 'quality', '320kbps', 'x',
+  'main', 'spotisaver',
+};
+
+/// SoundCloud and Audius: full of edits, covers and songs under a wrong name.
+const _uploads = {'soundcloud', 'audius'};
+
+/// Whether a stranger's upload says something that [song] does not, such as
+/// "432", "only drums" or "type beat". No list of such words is ever complete,
+/// so whatever is not known to be harmless counts. "Song (Artist)" is how covers
+/// are named.
+bool _isAltered(ImportedSong song, Track track) {
+  if (track.official || !_uploads.contains(track.providerId)) return false;
+  final known = {..._harmless, ..._words(song.title), ..._words(song.artist)};
+  final artist = _words(firstArtist(song.artist)).difference(_filler);
+  final title = track.title.replaceFirst(
+    // Its producer, or the film it is from.
+    RegExp(r'[(\[]?\b(?:prod|from)\b.*$', caseSensitive: false),
+    '',
+  );
+  if (_words(title)
+      .difference(known)
+      // Years and the numbers of files.
+      .any((word) => !RegExp(r'^((19|20)\d\d|\d{5,})$').hasMatch(word))) {
+    return true;
+  }
+  // Without the artist in the title, the rest is what names them.
+  final bare = title.replaceAll(RegExp(r'[(\[][^)\]]*[)\]]'), '');
+  if (artist.isEmpty || _words(bare).containsAll(artist)) return false;
+  final by = _words(track.artist).difference(_filler);
+  return by.containsAll(artist)
+      ? by.difference(known).isNotEmpty
+      : !by.join().contains(artist.join());
+}
+
 /// Whether the uploader or the title of [track] names [artist]. The song's own
 /// [title] does not count: "Killer Queen" need not be by Queen.
 bool _namesArtist(Track track, String artist, Set<String> title) {
@@ -606,6 +644,7 @@ Track _oriented(ImportedSong song, Track track) {
     artist: track.title,
     duration: track.duration,
     uri: track.uri,
+    official: track.official,
   );
 }
 
@@ -623,14 +662,13 @@ int? matchScore(ImportedSong song, Track upload) {
   if (!_namesArtist(track, firstArtist(song.artist), _words(song.title))) {
     return null;
   }
-  if (_otherVersion(song, track)) return null;
+  if (_otherVersion(song, track) || _isAltered(song, track)) return null;
   final extra = foundTitle.difference(wanted);
   var off = 5;
   if ((song.duration, track.duration) case (final a?, final b?)) {
     off = (a - b).inSeconds.abs();
-    // These are full of edits, so there only the album's length will do.
-    const uploads = {'soundcloud', 'audius'};
-    if (off > (uploads.contains(track.providerId) ? 5 : _tolerance)) {
+    // Among edits only the album's length will do.
+    if (off > (_uploads.contains(track.providerId) ? 5 : _tolerance)) {
       return null;
     }
   } else if (track.duration case final length? when length.inSeconds <= 31) {
@@ -653,6 +691,11 @@ bool _otherVersion(ImportedSong song, Track track) {
       foundTitle
           .difference(wanted)
           .any((w) => _versions.contains(w) || _remakes.contains(w)) ||
+      // "Super Slowed" is not "Slowed".
+      foundTitle.contains('slowed') &&
+          foundTitle
+              .difference(wanted)
+              .any(const {'super', 'ultra', 'very'}.contains) ||
       _words(song.title)
           .intersection(_versions)
           .difference({...foundTitle, ..._words(track.artist)})
@@ -673,7 +716,9 @@ int? broadScore(ImportedSong song, Track upload) {
       coreTitle(song.title),
       song.title,
     ].any((t) => setEquals(name, _words(t).difference(_filler)));
-    if (off > (sameName ? _tolerance : 5) || _otherVersion(song, track)) {
+    if (off > (sameName ? _tolerance : 5) ||
+        _otherVersion(song, track) ||
+        _isAltered(song, track)) {
       return null;
     }
     final all = _words(song.title);

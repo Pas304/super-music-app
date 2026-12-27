@@ -427,6 +427,8 @@ class AppController extends ChangeNotifier {
     return moved;
   }
 
+  static const _checkedSongs = 'checked_songs_2'; // Counted up with the rules.
+
   /// Checks that saved songs are what their title, artist and official length
   /// say, and puts the right one in place of any that is not. A song that no
   /// source has stays as it is. Each is checked once, unless [again].
@@ -438,7 +440,7 @@ class AppController extends ChangeNotifier {
       return (checked: 0, fixed: 0, unsure: 0);
     }
     final done = {
-      if (await db.setting('checked_songs') case final String saved)
+      if (await db.setting(_checkedSongs) case final String saved)
         ...(jsonDecode(saved) as List).cast<String>(),
     };
     final songs = [
@@ -501,17 +503,18 @@ class AppController extends ChangeNotifier {
               if (releases[i] case final release?) {
                 await covers.save(match.id, release);
               }
+              // Not the wrong one: another device may bring it back.
               done.add(match.id);
               fixed++;
               replaced = true;
             }
-          } else if (match == null) {
-            unknown++;
+          } else {
+            if (match == null) unknown++;
+            done.add(track.id);
           }
-          done.add(track.id);
           checked++;
         }
-        await db.saveSetting('checked_songs', jsonEncode(done.toList()));
+        await db.saveSetting(_checkedSongs, jsonEncode(done.toList()));
         if (replaced) {
           recent = await db.recentTracks();
           await refreshLibrary();
