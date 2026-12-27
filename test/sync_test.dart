@@ -245,6 +245,26 @@ void main() {
     final right = ['invidious_piped:studio', 'soundcloud:studio'];
     expect(await ids(pc), right);
     expect(await ids(phone), right);
+
+    // Nor does a device undo it that still has an old upload, and either lost
+    // what it last synced or picked that upload itself since.
+    for (final lost in [true, false]) {
+      await phone.replaceTrack(right.first, wrong.first);
+      if (lost) {
+        await phone.saveSetting('sync_base', '');
+      } else {
+        await pc.replaceTrack(
+          right.first,
+          upload('invidious_piped', 'album', 'One'),
+        );
+        right.first = 'invidious_piped:album';
+        await pcSync.sync();
+      }
+      await phoneSync.sync();
+      await pcSync.sync();
+      expect(await ids(phone), right);
+      expect(await ids(pc), right);
+    }
   });
 
   test('a new, empty device takes everything and removes nothing', () async {

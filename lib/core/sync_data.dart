@@ -162,17 +162,6 @@ Track? trackOf(Map<String, Object?> song) => switch (song['track']) {
   _ => null,
 };
 
-/// How good a song's stream is: none, YouTube (often refused), or another.
-int _rank(Map<String, Object?> song) => switch (song['track']) {
-  {'provider': 'invidious_piped'} => 1,
-  null => 0,
-  _ => 2,
-};
-
-/// Whether [offered] should take the place of [current].
-bool isBetter(Map<String, Object?> offered, Map<String, Object?> current) =>
-    _rank(offered) > _rank(current);
-
 /// Combines two devices. [base] is what both had after they last synced: what
 /// one of them has lost since then was removed on purpose. Without a [base]
 /// nothing is ever removed.
@@ -228,7 +217,8 @@ String? _upload(Map<String, Object?>? song) =>
     (song?['track'] as Map?)?['id'] as String?;
 
 /// Whether to stream [mine]: a device that changed the song since [old] wins,
-/// or else a corrected song would be undone by the other device.
+/// or else a corrected song would be undone by the other device. If both did, or
+/// [old] is lost, the synced copy wins for the same reason.
 bool _keepsMine(
   Map<String, Object?>? old,
   Map<String, Object?> mine,
@@ -237,9 +227,7 @@ bool _keepsMine(
   final before = _upload(old);
   bool changed(Map<String, Object?> song) =>
       before != null && _upload(song) != null && _upload(song) != before;
-  return changed(mine) == changed(theirs)
-      ? isBetter(mine, theirs)
-      : changed(mine);
+  return _upload(theirs) == null || changed(mine) && !changed(theirs);
 }
 
 /// Whether [now] has the songs of [old] in another order.
