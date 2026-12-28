@@ -1,0 +1,10 @@
+{
+  "name": "Cobalt Blue",
+  "vars": {
+    "--background": "#0a1020",
+    "--surface": "#152038",
+    "--sidebar": "#060a15",
+    "--primary": "#4d94ff",
+    "--text-muted": "#9fb0cf"
+  }
+}

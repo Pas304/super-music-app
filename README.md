@@ -146,6 +146,8 @@ My Wave, the daily mixes and stations; the same menu takes that back.
 
 **My Wave** is an endless queue from your playlists, liked songs and similar artists. The five daily mixes
 change every day and group your own artists; with a small library, moods from Audius fill the rest.
+**Your top mixes** has one mix per artist: up to 20 of your own songs, at once, then similar ones up to 30. The artists
+with the most songs that you played come first. Album names and artist photos are looked up at Deezer and kept.
 Top albums and Trending come from Audius and the other sources you have switched on.
 
 ## Add a music source
@@ -156,6 +158,8 @@ albums and artists, or a setting; `RadioProvider` for similar songs in My Wave; 
 top albums and moods on Home.
 
 ## Make a theme
+
+Settings has eight themes and an accent color that replaces the theme's own. Both are part of cloud sync.
 
 Import a JSON file in Settings. Any variable you leave out keeps its default, and
 values can point to each other with `var(--name)`. See `themes/` for examples and
@@ -185,6 +189,10 @@ A browser allows less than the apps do:
   own player and the playlist goes on after it. It has to stay visible and may show ads. On a locked phone, where videos
   do not play, the song is skipped.
 - There are no own files, offline songs, equalizer or Spotify links. YouTube Music and Apple Music links and playlist files do work.
+- The lock screen shows the song, its cover and position. An iPhone has room for previous and next or for 10 seconds back
+  and forward, not both; the app asks for the first pair. Which app opens when you tap the card is up to iOS, so open the
+  app from its Home Screen icon. If iOS closes it, the song and position are still there and Play goes on.
+- Chrome and Edge can share links and text with the installed app. Safari cannot.
 - Safari may delete what a website saved if you do not open it for a week. Sign in, so that your library is in the cloud.
 
 To try it here: `flutter run -d chrome` (without SoundCloud, which needs `vercel dev`). The tests of `api/` are

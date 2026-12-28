@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:audio_service/audio_service.dart' show MediaAction;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +27,8 @@ class FakeEngine extends AudioPlayerPlatform {
     _songs = (request.audioSourceMessage as ConcatenatingAudioSourceMessage)
         .children;
     final length = _report(request.initialIndex ?? 0);
+    final at = request.initialPosition ?? Duration.zero;
+    if (at > Duration.zero) log.add('at ${at.inSeconds}');
     return LoadResponse(duration: length);
   }
 
@@ -300,6 +304,85 @@ void main() {
     expect(player.track?.title, 'twice');
     expect(player.duration, const Duration(minutes: 3));
     expect(player.player.playing, isTrue);
+  });
+
+  test('songs queued while the first one loads come after it', () async {
+    unawaited(player.playTracks([song('a')]));
+    await settle();
+    final added = player.addToQueue([song('b')]);
+    await player.addToQueue(const []);
+    provider.lookups['b'] = Completer()..complete();
+    await found('a');
+    await added;
+    expect(player.track?.title, 'a');
+    expect(player.player.sequence.map((s) => (s.tag as Track).title), [
+      'a',
+      'b',
+    ]);
+  });
+
+  test('the last visit comes back paused, and goes on where it was', () async {
+    for (final name in ['a', 'b', 'c']) {
+      provider.lookups[name] = Completer()..complete();
+    }
+    await player.playTracks([song('a'), song('b')], index: 1, from: 'Mix');
+    final saved = jsonDecode(jsonEncode(player.session)) as Map;
+    expect((saved['tracks'] as List), hasLength(1));
+    saved['position_ms'] = 65000;
+
+    await settle();
+    platform.log.clear();
+    final next = PlayerHandler(
+      ProviderRegistry()..register(provider),
+      await MusicDatabase.open(
+        databaseFactoryFfiNoIsolate,
+        inMemoryDatabasePath,
+      ),
+      cacheDir: '',
+      artUri: (_) => null,
+    )..restore(saved);
+    await settle();
+    expect(next.track?.title, 'b');
+    expect(next.from, 'Mix');
+    expect(next.position, const Duration(seconds: 65));
+    expect(next.isLoaded, isFalse);
+    expect(platform.log, isNot(contains('play')));
+    await next.addToQueue([song('c')]);
+    expect(next.session!['position_ms'], 65000);
+    expect(next.session!['tracks'], hasLength(2));
+
+    await next.play();
+    await settle();
+    expect(platform.log, contains('at 65'));
+    expect(platform.log, contains('play'));
+    expect(next.isRestored, isFalse);
+    // Something plays, so an old session is not shown any more.
+    next.restore({...saved, 'from': 'Other'});
+    expect(next.from, 'Mix');
+  });
+
+  test('the lock screen gets the real length and every button', () async {
+    provider.lookups['close'] = Completer()..complete();
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    await player.playTracks([song('close')]);
+    await settle();
+    // The tag says 3:00, the file is longer.
+    expect(player.mediaItem.value!.duration, const Duration(seconds: 194));
+    List<MediaAction> actions() => [
+      for (final c in player.playbackState.value.controls) c.action,
+    ];
+    expect(actions(), [
+      MediaAction.skipToPrevious,
+      MediaAction.pause,
+      MediaAction.skipToNext,
+    ]);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    player.refresh();
+    expect(
+      actions(),
+      containsAll([MediaAction.rewind, MediaAction.fastForward]),
+    );
   });
 
   test('browsers: the tap shows the song, never the silence in its '

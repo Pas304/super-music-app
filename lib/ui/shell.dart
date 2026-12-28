@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../audio/web_player_stub.dart'
+    if (dart.library.js_interop) '../audio/web_player.dart';
 import '../core/app_controller.dart';
 import 'artist_page.dart';
 import 'equalizer_page.dart';
 import 'home_page.dart';
+import 'import_dialog.dart';
 import 'library_page.dart';
 import 'player_bar.dart';
 import 'playlists_page.dart';
@@ -41,6 +44,26 @@ class _AppShellState extends State<AppShell> {
   StreamSubscription<String>? _errors;
   // Keeps page state when the window crosses the layout breakpoint.
   final _pagesKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => onShared(_receive));
+  }
+
+  void _receive(String text) {
+    if (!mounted) return;
+    if (text.startsWith('http')) {
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => ImportDialog(link: text),
+      );
+    } else {
+      AppScope.of(context).sharedSearch = text;
+      _select(_destinations.indexWhere((d) => d.page is SearchPage));
+    }
+  }
 
   @override
   void didChangeDependencies() {

@@ -178,6 +178,30 @@ void main() {
     expect(server.versions.join(), isNot(contains(FakeSupabase.password)));
   });
 
+  test('the theme and accent color follow the last change', () async {
+    await pcSync.signIn('me@example.com', FakeSupabase.password);
+    await phoneSync.signIn('me@example.com', FakeSupabase.password);
+    await pc.saveSetting('theme', 'Cobalt Blue');
+    await syncAll();
+    expect(await phone.setting('theme'), 'Cobalt Blue');
+    expect(await phone.setting('accent'), isNull);
+
+    await phone.saveSetting('theme', 'Crimson Velvet');
+    await phone.saveSetting('accent', '#facc15');
+    await phoneSync.sync();
+    await syncAll();
+    expect(await pc.setting('theme'), 'Crimson Velvet');
+    expect(await pc.setting('accent'), '#facc15');
+
+    // Back to the theme's own color.
+    await pc.saveSetting('accent', '');
+    await syncAll();
+    expect(await phone.setting('accent'), '');
+    final saves = server.versions.length;
+    await syncAll();
+    expect(server.versions, hasLength(saves));
+  });
+
   test('recognized songs reach the other device, newest first', () async {
     Future<void> found(MusicDatabase db, String title, int at) =>
         db.saveSetting(

@@ -165,13 +165,7 @@ const _moods = [
 /// Five mixes that stay the same all [day]. The user's favourite artists are
 /// dealt out over them; mixes left without an artist get a mood instead.
 List<Mix> dailyMixes(List<Track> taste, DateTime day) {
-  final byArtist = <String, List<Track>>{};
-  for (final track in taste) {
-    final artist = firstArtist(track.artist);
-    if (artist.isEmpty || artist == 'Unknown artist') continue;
-    byArtist.putIfAbsent(artist.toLowerCase(), () => []).add(track);
-  }
-  final artists = byArtist.values.toList()
+  final artists = _byArtist(taste)
     ..sort((a, b) => b.length.compareTo(a.length));
   return [
     for (final (i, (mood, genre)) in _moods.indexed)
@@ -192,10 +186,55 @@ List<Mix> dailyMixes(List<Track> taste, DateTime day) {
   ];
 }
 
+List<List<Track>> _byArtist(List<Track> tracks) {
+  final byArtist = <String, List<Track>>{};
+  for (final track in tracks) {
+    final artist = firstArtist(track.artist);
+    if (artist.isEmpty || artist == 'Unknown artist') continue;
+    byArtist.putIfAbsent(artist.toLowerCase(), () => []).add(track);
+  }
+  return byArtist.values.toList();
+}
+
+typedef TopArtist = ({String name, List<Track> songs});
+
+/// The artists of [taste], the most played first, each with the user's songs.
+/// shortcut: goes by how many of their songs were [played], count plays in the
+/// database if the order should follow a song on repeat.
+List<TopArtist> topArtists(List<Track> taste, Set<String> played) {
+  int heard(List<Track> songs) =>
+      songs.where((song) => played.contains(song.id)).length;
+  return [
+    for (final songs
+        in _byArtist(taste).toList()..sort(
+          (a, b) => switch (heard(b).compareTo(heard(a))) {
+            0 => b.length.compareTo(a.length),
+            final order => order,
+          },
+        ))
+      (name: firstArtist(songs.first.artist), songs: songs),
+  ];
+}
+
+/// A mix for each of the first [artists], the same all [day].
+List<Mix> artistMixes(List<TopArtist> artists, DateTime day) => [
+  for (final (i, artist) in artists.take(10).indexed)
+    Mix(
+      i + 1,
+      '${artist.name} Mix',
+      tracks: ([...artist.songs]..shuffle(_random(day, i))).take(30).toList(),
+    ),
+];
+
 Random _random(DateTime day, int i) =>
     Random((day.year * 372 + day.month * 31 + day.day) * 5 + i);
 
-/// The songs of [mix], filled up with similar ones from the online sources.
+const mixLength = 30;
+
+/// How many of the user's own songs a mix has, if there are similar ones too.
+const ownInMix = 20;
+
+/// Thirty songs: those of [mix] and similar ones from the online sources.
 Future<List<Track>> loadMix(
   ProviderRegistry providers,
   Mix mix, {
@@ -213,7 +252,11 @@ Future<List<Track>> loadMix(
   ]);
   final seen = <String>{};
   return [
-    for (final track in [...mix.tracks, for (final list in similar) ...list])
+    for (final track in [
+      ...mix.tracks.take(ownInMix),
+      for (final list in similar) ...list,
+      ...mix.tracks.skip(ownInMix),
+    ])
       if (allows(track) && seen.add(songKey(track))) track,
-  ].take(30).toList();
+  ].take(mixLength).toList();
 }

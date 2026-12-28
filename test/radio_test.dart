@@ -86,6 +86,30 @@ void main() {
     expect(mixed.where((t) => !allows(t)), isEmpty);
   });
 
+  test('artist mixes: the most played first, twenty of the own songs and '
+      'ten similar ones', () async {
+    final taste = [
+      for (var i = 0; i < 25; i++) track('many-$i', 'Many'),
+      for (var i = 0; i < 3; i++) track('heard-$i', 'Heard, Guest'),
+      track('?', 'Unknown artist'),
+    ];
+    final artists = topArtists(taste, {taste[25].id, taste[26].id});
+    expect(artists.map((a) => a.name), ['Heard', 'Many']);
+    final mixes = artistMixes(artists, DateTime(2026, 12, 28));
+    expect(mixes.map((m) => m.label), ['Heard Mix', 'Many Mix']);
+    expect(mixes.first.tracks, hasLength(3));
+
+    final all = await loadMix(
+      ProviderRegistry()..register(Online()),
+      mixes.last,
+      allows: (_) => true,
+    );
+    expect(all, hasLength(30));
+    final own = {for (final t in taste) t.id};
+    expect(all.take(ownInMix).every((t) => own.contains(t.id)), isTrue);
+    expect(all.where((t) => !own.contains(t.id)), isNotEmpty);
+  });
+
   test('daily mixes: by artist, the same all day, moods as a fallback', () {
     final taste = [
       for (var a = 0; a < 3; a++)

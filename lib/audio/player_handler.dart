@@ -22,6 +22,7 @@ import '../ui/youtube_windows.dart'
 import 'equalizer.dart';
 import 'lazy_audio_source.dart';
 import 'segmented_audio.dart';
+import 'web_player_stub.dart' if (dart.library.js_interop) 'web_player.dart';
 
 /// Owns the player and mirrors its state to the OS media controls.
 class PlayerHandler extends BaseAudioHandler with SeekHandler {
@@ -149,7 +150,51 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// up, or while its video shows.
   ({List<Track> tracks, int index, Future<List<Track>> Function()? more})?
   _picked;
-  bool get _outsideQueue => _starting || video.value != null;
+  bool get _outsideQueue =>
+      _starting || video.value != null || _resumeAt != null;
+
+  /// Where the song from the last visit goes on. Not loaded until then: a page
+  /// may only start one after a tap.
+  Duration? _resumeAt;
+
+  /// Whether the song is only shown: it was played in the last visit.
+  bool get isRestored => _resumeAt != null;
+
+  static const _sessionLength = 100;
+
+  /// What [restore] needs to go on from here, or null if nothing plays.
+  Map<String, Object?>? get session {
+    final song = track;
+    if (song == null) return null;
+    final tracks = _outsideQueue
+        ? _picked!.tracks
+        : [for (final source in player.sequence) source.tag as Track];
+    final index = _outsideQueue ? _picked!.index : player.currentIndex ?? 0;
+    // shortcut: an endless queue ends after these, save where it came from to
+    // go on with it.
+    return {
+      'tracks': [
+        for (final track in tracks.skip(index).take(_sessionLength))
+          track.toRow(),
+      ],
+      'position_ms': (_resumeAt ?? position).inMilliseconds,
+      'from': from,
+    };
+  }
+
+  /// Shows the song of a [session], paused, unless something plays already.
+  void restore(Map session) {
+    if (_picked != null) return;
+    final tracks = [
+      for (final row in session['tracks'] as List)
+        Track.fromRow((row as Map).cast()),
+    ];
+    if (tracks.isEmpty) return;
+    from = session['from'] as String?;
+    _picked = (tracks: tracks, index: 0, more: null);
+    _resumeAt = Duration(milliseconds: session['position_ms'] as int);
+    _show();
+  }
 
   /// Whether to play once loaded; a pause in the meantime takes it back.
   final wanted = ValueNotifier(false);
@@ -221,7 +266,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Whether the player holds the shown song, rather than the one before it or
   /// the silence that waits in its place.
   bool get isLoaded => !_outsideQueue && !_isSilence(_current);
-  Duration get position => isLoaded ? player.position : Duration.zero;
+  Duration get position =>
+      isLoaded ? player.position : _resumeAt ?? Duration.zero;
   Duration? get duration =>
       (isLoaded ? player.duration : null) ?? track?.duration;
 
@@ -307,14 +353,17 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.hidden;
 
   /// Starts at [index], or at the first song that can play here. With [more],
-  /// the queue never ends: it is asked for songs near the end.
+  /// the queue never ends: it is asked for songs near the end. The first song
+  /// starts [at] a position.
   Future<void> playTracks(
     List<Track> tracks, {
     int? index,
     Future<List<Track>> Function()? more,
     String? from,
+    Duration? at,
   }) async {
     final request = ++_request;
+    _resumeAt = null;
     this.from = from;
     if (index == null) {
       index = tracks.indexWhere(_queueable);
@@ -342,7 +391,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
           final track = await attempt();
           if (request != _request) return;
           if (track == null) continue;
-          await _start(request, [...tracks]..[index] = track, index, more);
+          await _start(request, [...tracks]..[index] = track, index, more, at);
           return;
         } on PlayerInterruptedException {
           return; // A newer request took over.
@@ -378,6 +427,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     List<Track> tracks,
     int index,
     Future<List<Track>> Function()? more,
+    Duration? at,
   ) async {
     final selected = tracks[index];
     // The chosen track must resolve; other unavailable ones just drop out.
@@ -393,6 +443,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final length = await _load(
       sources.nonNulls.toList(),
       sources.take(tracks.take(index).where(_queueable).length).nonNulls.length,
+      at,
     );
     if (request != _request) return;
     if (_isWrong(selected, length)) {
@@ -406,6 +457,27 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// Puts [tracks] last in the queue, or right after the current song.
   Future<void> addToQueue(List<Track> tracks, {bool next = false}) async {
+    if (tracks.isEmpty) return;
+    // A queue that is still loading replaces the one in the player.
+    while (_starting) {
+      final started = Completer<void>();
+      void done() {
+        starting.removeListener(done);
+        started.complete();
+      }
+
+      starting.addListener(done);
+      await started.future;
+    }
+    if (isRestored || video.value != null) {
+      final (tracks: queue, :index, :more) = _picked!;
+      _picked = (
+        tracks: [...queue]..insertAll(next ? index + 1 : queue.length, tracks),
+        index: index,
+        more: more,
+      );
+      return;
+    }
     if (player.sequence.isEmpty) return playTracks(tracks);
     try {
       final playable = tracks.where(_queueable);
@@ -499,13 +571,13 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// The media_kit bridge never completes a load that fails, so watch for the
   /// error as well.
-  Future<Duration?> _load(List<AudioSource> sources, int index) {
+  Future<Duration?> _load(List<AudioSource> sources, int index, Duration? at) {
     final failed = Completer<Duration?>();
     final errors = player.errorStream.listen((e) {
       if (!failed.isCompleted) failed.completeError(e);
     });
     return Future.any([
-      player.setAudioSources(sources, initialIndex: index),
+      player.setAudioSources(sources, initialIndex: index, initialPosition: at),
       failed.future,
     ]).timeout(const Duration(seconds: 20)).whenComplete(errors.cancel);
   }
@@ -688,6 +760,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     _wanted = true;
+    if (_resumeAt case final at?) {
+      return playTracks(_picked!.tracks, index: 0, from: from, at: at);
+    }
     if (video.value != null) return playYouTube();
     // Until then the player still holds the song before it.
     if (!_starting) await player.play();
@@ -734,15 +809,31 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     title: track.title,
     artist: track.artist,
     album: track.album,
-    duration: track.duration ?? duration,
+    // The player's, as the lock screen shows a wrong one as a wrong position.
+    duration: duration ?? track.duration,
     artUri: artUri(track),
   );
 
+  /// To be called when the app is back in view: brings the lock screen up to
+  /// date, and shows a song as paused that the phone has paused meanwhile, as
+  /// for a call.
+  void refresh() {
+    if (player.playing &&
+        player.processingState == ProcessingState.ready &&
+        isSilenced()) {
+      unawaited(pause());
+    }
+    _broadcast();
+  }
+
   void _broadcast() {
-    // Untagged files only reveal their duration once loaded.
+    // The length and the official cover may only be known later.
     final item = mediaItem.value;
-    if (item != null && item.duration == null && duration != null) {
-      mediaItem.add(item.copyWith(duration: duration));
+    if (track case final song? when song.id == item?.id) {
+      final now = _item(song);
+      if (now.duration != item!.duration || now.artUri != item.artUri) {
+        mediaItem.add(now);
+      }
     }
     playbackState.add(
       PlaybackState(
@@ -750,6 +841,12 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
           MediaControl.skipToPrevious,
           player.playing ? MediaControl.pause : MediaControl.play,
           MediaControl.skipToNext,
+          // An iPhone shows these in place of the buttons for the previous and
+          // the next song.
+          if (defaultTargetPlatform != TargetPlatform.iOS) ...[
+            MediaControl.rewind,
+            MediaControl.fastForward,
+          ],
         ],
         systemActions: const {MediaAction.seek},
         processingState: switch (player.processingState) {

@@ -20,6 +20,8 @@ class SyncData {
     Songs? found,
     Set<String>? blockedSongs,
     Set<String>? blockedArtists,
+    this.theme,
+    this.accent,
   }) : playlists = playlists ?? {},
        liked = liked ?? {},
        played = played ?? {},
@@ -36,6 +38,11 @@ class SyncData {
   final Songs found;
   final Set<String> blockedSongs;
   final Set<String> blockedArtists;
+
+  /// The name of the theme, and a colour like `#1db954` in place of its own;
+  /// an empty one is the theme's own. Null if the user never chose.
+  final String? theme;
+  final String? accent;
 
   static const _version = 1;
 
@@ -71,6 +78,8 @@ class SyncData {
         found: _songs(json['found'] ?? const []),
         blockedSongs: strings('blocked_songs'),
         blockedArtists: strings('blocked_artists'),
+        theme: json['theme'] as String?,
+        accent: json['accent'] as String?,
       );
     } on TypeError {
       throw const FormatException('the file is damaged');
@@ -121,6 +130,8 @@ class SyncData {
     'found': found.values.toList(),
     'blocked_songs': blockedSongs.toList(),
     'blocked_artists': blockedArtists.toList(),
+    'theme': ?theme,
+    'accent': ?accent,
   });
 
   /// The part of this that [held] has too.
@@ -140,6 +151,8 @@ class SyncData {
       found: both(found, held.found),
       blockedSongs: blockedSongs.intersection(held.blockedSongs),
       blockedArtists: blockedArtists.intersection(held.blockedArtists),
+      theme: theme,
+      accent: accent,
     );
   }
 }
@@ -209,8 +222,16 @@ SyncData merge(SyncData? base, SyncData local, SyncData remote) {
       local.blockedArtists,
       remote.blockedArtists,
     ),
+    theme: _mergeChoice(old.theme, local.theme, remote.theme),
+    accent: _mergeChoice(old.accent, local.accent, remote.accent),
   );
 }
+
+/// The synced copy wins, unless the choice was changed here since [old].
+String? _mergeChoice(String? old, String? local, String? remote) =>
+    remote == null || old != null && local != null && local != old
+    ? local
+    : remote;
 
 /// How much of the listening history is shared.
 const historyLength = 200;
@@ -335,5 +356,7 @@ SyncData aligned(SyncData local, SyncData remote) {
     found: local.found,
     blockedSongs: local.blockedSongs,
     blockedArtists: local.blockedArtists,
+    theme: local.theme,
+    accent: local.accent,
   );
 }

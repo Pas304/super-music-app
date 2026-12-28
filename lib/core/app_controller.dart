@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -36,6 +37,7 @@ class AppController extends ChangeNotifier {
     required List<AppTheme> builtInThemes,
     http.Client? syncClient,
   }) : _builtInThemes = builtInThemes,
+       themes = builtInThemes,
        theme = builtInThemes.first {
     cloud = CloudSync(db, onApplied: _reloadShared, client: syncClient);
     player.findElsewhere = findElsewhere;
@@ -45,12 +47,15 @@ class AppController extends ChangeNotifier {
       if (track != null) lyrics.forTrack(track).ignore();
     });
     player.trackStream.listen((track) async {
-      if (track == null) return;
+      if (track == null || player.isRestored) return;
       await db.recordPlay(track);
       recent = await db.recentTracks();
       cloud.changed();
       notifyListeners();
+      if (kIsWeb) await saveSession();
     });
+    // A pause may come from the lock screen, and the page may end after it.
+    if (kIsWeb) player.player.playingStream.listen((_) => saveSession());
   }
 
   final MusicDatabase db;
@@ -68,11 +73,13 @@ class AppController extends ChangeNotifier {
 
   List<Track> library = const [];
   List<Playlist> playlists = const [];
-  List<AppTheme> themes = const [];
+  List<AppTheme> themes;
   List<Track> recent = const [];
   List<Track> _taste = const [];
   List<(Track, String)> _searchable = const [];
   List<Mix> mixes = const [];
+  List<TopArtist> artists = const [];
+  List<Mix> artistMix = const [];
   Set<String> likedIds = const {};
 
   /// By [songKey], so that other uploads of the song count too.
@@ -86,7 +93,12 @@ class AppController extends ChangeNotifier {
 
   /// Photos by name.
   final followedArtists = <String, String?>{};
+
+  /// With [accent] applied.
   AppTheme theme;
+
+  /// A colour like `#1db954`; empty for the theme's own.
+  String accent = '';
   List<double> eqGains = eqPresets['Flat']!;
   int cacheLimit = PlayerHandler.defaultCacheLimit;
   int cacheUsed = 0;
@@ -105,6 +117,9 @@ class AppController extends ChangeNotifier {
 
   /// Whose page is open over the others, if any.
   String? artist;
+
+  /// Words to look for that came from outside the app; taken by the search page.
+  String? sharedSearch;
 
   void openArtist(String? name) {
     artist = name;
@@ -148,12 +163,13 @@ class AppController extends ChangeNotifier {
     if (await db.setting('followed_artists') case final String saved) {
       followedArtists.addAll((jsonDecode(saved) as Map).cast());
     }
+    if (await db.setting('home_catalog') case final String saved) {
+      _catalog.addAll((jsonDecode(saved) as Map).cast());
+    }
+    await _refreshThemes();
     await _reloadShared();
     await cloud.load();
     offerSync = await db.setting('sync_declined') == null;
-    await _refreshThemes();
-    final themeName = await db.setting('theme');
-    theme = themes.where((t) => t.name == themeName).firstOrNull ?? theme;
     if (await db.setting('eq') case final String saved) {
       eqGains = (jsonDecode(saved) as List)
           .cast<num>()
@@ -175,9 +191,24 @@ class AppController extends ChangeNotifier {
       }
     }
     foundSongs = SyncData.foundSongs(await db.setting('found_songs'));
+    accent = await db.setting('accent') ?? '';
+    _setTheme(await db.setting('theme'));
     recent = await db.recentTracks();
     playlists = await db.playlists();
     await refreshLibrary();
+  }
+
+  /// Keeps the queue for the next visit: an iPhone throws a page away when it
+  /// needs the memory.
+  Future<void> saveSession() async {
+    if (player.session case final session?) {
+      await db.saveSetting('session', jsonEncode(session));
+    }
+  }
+
+  Future<void> restoreSession() async {
+    final saved = await db.setting('session');
+    if (saved != null) player.restore(jsonDecode(saved) as Map);
   }
 
   Future<void> addFound(FoundSong song) async {
@@ -246,7 +277,12 @@ class AppController extends ChangeNotifier {
       for (final t in _taste) (t, _plain('${t.title} ${t.artist} ${t.album}')),
     ];
     likedIds = {for (final track in await db.likedTracks()) track.id};
-    mixes = dailyMixes(_taste.where(recommends).toList(), DateTime.now());
+    final liked = _taste.where(recommends).toList();
+    final played = await db.recentTracks(limit: historyLength);
+    final today = DateTime.now();
+    mixes = dailyMixes(liked, today);
+    artists = topArtists(liked, {for (final track in played) track.id});
+    artistMix = artistMixes(artists, today);
     cloud.changed();
     notifyListeners();
   }
@@ -287,6 +323,118 @@ class AppController extends ChangeNotifier {
       more: station.next,
       from: '${firstArtist(seeds.first.artist)} mix',
     );
+  }
+
+  /// The songs of an artist's mix; the artist's best known ones fill it up if
+  /// no source has enough that are similar.
+  Future<List<Track>> artistMixSongs(Mix mix) async {
+    final songs = await loadMix(providers, mix, allows: recommends);
+    if (songs.length >= mixLength) return songs;
+    final seen = {for (final song in songs) songKey(song)};
+    final more = <CatalogSong>[];
+    try {
+      final artist = firstArtist(mix.tracks.first.artist);
+      for (final song in await findTopSongs(covers, artist)) {
+        final (:title, :artist, duration: _) = song.$1;
+        final key = '${firstArtist(artist)}|${coreTitle(title)}'.toLowerCase();
+        if (seen.add(key)) more.add(song);
+      }
+      return [
+        ...songs,
+        // A few more than needed, as the sources may not have them all.
+        for (final song in await playable(
+          more.take(mixLength - songs.length + 5).toList(),
+        ))
+          if (recommends(song)) song,
+      ].take(mixLength).toList();
+    } catch (_) {
+      return songs;
+    }
+  }
+
+  int _mixRequest = 0;
+
+  /// Starts with the user's own songs at once, and adds the similar ones when
+  /// they are found.
+  Future<void> playArtistMix(Mix mix) async {
+    final request = ++_mixRequest;
+    final own = mix.tracks.take(ownInMix).toList();
+    await player.playTracks(own, from: mix.label);
+    final all = await artistMixSongs(mix);
+    // Something else may have been picked meanwhile.
+    if (request != _mixRequest || player.from != mix.label) return;
+    final ids = {for (final track in own) track.id};
+    await player.addToQueue([
+      for (final track in all)
+        if (!ids.contains(track.id)) track,
+    ]);
+  }
+
+  /// Answers of Deezer's catalogue that Home needs each time, by question.
+  final _catalog = <String, Object?>{};
+  final _asking = <String, Future<Object?>>{};
+
+  /// What [_catalog] has for [key], or else [ask] says. Failures are not kept.
+  Future<Object?> _lookUp(String key, Future<Object?> Function() ask) async {
+    if (_catalog.containsKey(key)) return _catalog[key];
+    try {
+      final answer = await (_asking[key] ??= ask());
+      _catalog[key] = answer;
+      await db.saveSetting('home_catalog', jsonEncode(_catalog));
+      return answer;
+    } finally {
+      _asking.remove(key);
+    }
+  }
+
+  /// Null until [findArtistPhoto] has found it.
+  String? artistPhoto(String name) =>
+      followedArtists[name] ?? _catalog['photo $name'] as String?;
+
+  Future<String?> findArtistPhoto(String name) async =>
+      artistPhoto(name) ??
+      await _lookUp('photo $name', () => findPhoto(covers, name)) as String?;
+
+  /// Some songs of the favourite artists, a few of each, to find albums by.
+  List<Track> get albumSeeds => [
+    for (var i = 0; i < 4; i++)
+      for (final artist in artists.take(8)) ?artist.songs.elementAtOrNull(i),
+  ].take(24).toList();
+
+  Future<List<LikedAlbum>> albumsWith(List<Track> songs) async {
+    final found = <int, LikedAlbum>{};
+    Object? problem;
+    // A few at a time: Deezer refuses more than 50 requests in 5 seconds.
+    for (var start = 0; start < songs.length; start += 6) {
+      await Future.wait([
+        for (final song in songs.skip(start).take(6))
+          _lookUp('album ${songKey(song)}', () async {
+            final hit = await findAlbum(covers, song);
+            return hit == null
+                ? null
+                : [hit.album.id, hit.album.title, hit.album.art, hit.artist];
+          }).then(
+            (row) {
+              if (row case [
+                final int id,
+                final String title,
+                final String art,
+                final String artist,
+              ]) {
+                found[id] ??= (
+                  album: (id: id, title: title, art: art, year: ''),
+                  artist: artist,
+                );
+              }
+            },
+            onError: (Object error) {
+              problem = error;
+            },
+          ),
+      ]);
+    }
+    if (found.isEmpty && problem != null) throw problem!;
+    return found.values.toList();
   }
 
   /// Whether mixes, My Wave and stations may pick [track].
@@ -790,9 +938,30 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> selectTheme(AppTheme selected) async {
-    theme = selected;
+    _setTheme(selected.name);
     notifyListeners();
     await db.saveSetting('theme', selected.name);
+    cloud.changed();
+  }
+
+  void _setTheme(String? name) {
+    // One that was imported on another device is not here.
+    final chosen =
+        themes.where((t) => t.name == name).firstOrNull ?? themes.first;
+    theme = AppTheme.isColor(accent) ? chosen.withAccent(accent) : chosen;
+  }
+
+  /// Shows [color] while a slider moves; [commitAccent] saves it.
+  void previewAccent(String color) {
+    accent = color;
+    _setTheme(theme.name);
+    notifyListeners();
+  }
+
+  Future<void> commitAccent(String color) async {
+    previewAccent(color);
+    await db.saveSetting('accent', color);
+    cloud.changed();
   }
 
   /// Throws a [FormatException] if [source] is not a valid theme.

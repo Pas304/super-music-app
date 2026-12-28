@@ -53,6 +53,13 @@ class AppTheme {
     return theme;
   }
 
+  /// This theme with [accent], like `#1db954`, as its main colour.
+  AppTheme withAccent(String accent) =>
+      AppTheme._(name, {..._vars, '--primary': accent});
+
+  static bool isColor(String text) =>
+      RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(text);
+
   Color get background => _color('--background');
   Color get surface => _color('--surface');
   Color get sidebar => _color('--sidebar');

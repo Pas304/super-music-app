@@ -1,0 +1,10 @@
+{
+  "name": "Sunset Amber",
+  "vars": {
+    "--background": "#17100a",
+    "--surface": "#291d12",
+    "--sidebar": "#0f0a06",
+    "--primary": "#ffa62b",
+    "--text-muted": "#cbb294"
+  }
+}

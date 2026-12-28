@@ -1,0 +1,10 @@
+{
+  "name": "Obsidian Classic",
+  "vars": {
+    "--background": "#17181c",
+    "--surface": "#24262c",
+    "--sidebar": "#0f1013",
+    "--primary": "#d5d9e2",
+    "--text-muted": "#a4a8b3"
+  }
+}

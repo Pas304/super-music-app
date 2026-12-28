@@ -1,0 +1,10 @@
+{
+  "name": "Crimson Velvet",
+  "vars": {
+    "--background": "#170a0e",
+    "--surface": "#28131a",
+    "--sidebar": "#0f0609",
+    "--primary": "#ff4d6d",
+    "--text-muted": "#c9a3ad"
+  }
+}

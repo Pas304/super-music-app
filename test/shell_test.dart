@@ -18,6 +18,7 @@ import 'package:super_music_app/providers/cover_art.dart';
 import 'package:super_music_app/providers/local_provider.dart';
 import 'package:super_music_app/providers/music_provider.dart';
 import 'package:super_music_app/theme/app_theme.dart';
+import 'package:super_music_app/ui/home_page.dart';
 import 'package:super_music_app/ui/now_playing.dart';
 import 'package:super_music_app/ui/player_bar.dart';
 import 'package:super_music_app/ui/queue.dart';
@@ -359,7 +360,49 @@ void main() {
       expect(find.byType(TrackTile).hitTestable(), findsOneWidget);
       await tap('All playlists');
       await tap('Home');
-      expect(find.text('Mix 1'), findsWidgets);
+      final feed = find.descendant(
+        of: find.byType(HomePage),
+        matching: find.byWidgetPredicate(
+          (w) => w is ListView && w.scrollDirection == Axis.vertical,
+        ),
+      );
+      Future<void> reach(String text) async {
+        await tester.dragUntilVisible(
+          find.text(text),
+          feed.first,
+          const Offset(0, -80),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: text);
+      }
+
+      expect(find.text('Liked Songs'), findsOneWidget);
+      await reach('Made for you');
+      await reach('Daily Mix 1');
+      await reach('Trending');
+      await tester.dragUntilVisible(
+        find.text('Mixes'),
+        feed.first,
+        const Offset(0, 300),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tap('Mixes');
+      expect(find.text('Liked Songs'), findsNothing);
+      expect(find.text('My Wave'), findsOneWidget);
+      await tap('All');
+
+      final own = controller.theme.primary;
+      await tester.runAsync(() => controller.commitAccent('#ff8a3d'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        Theme.of(tester.element(find.text('My Wave'))).colorScheme.primary,
+        const Color(0xFFFF8A3D),
+      );
+      await tester.runAsync(() => controller.commitAccent(''));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(controller.theme.primary, own);
 
       openQueue(tester.element(find.text('My Wave')));
       await tester.pump(const Duration(seconds: 1));

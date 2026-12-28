@@ -2,6 +2,7 @@
   "name": "Super Music",
   "short_name": "Super Music",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0D0F12",
   "theme_color": "#0D0F12",
@@ -31,5 +32,12 @@
       "purpose": "maskable"
     }
   ],
-  "id": "/"
+  "id": "/",
+  "launch_handler": { "client_mode": ["focus-existing", "auto"] },
+  "protocol_handlers": [{ "protocol": "web+supermusic", "url": "/?link=%s" }],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": { "title": "title", "text": "text", "url": "url" }
+  }
 }

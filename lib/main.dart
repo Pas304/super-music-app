@@ -92,16 +92,26 @@ Future<void> main() async {
     lyrics: LyricsService(db),
     covers: covers,
     builtInThemes: [
-      for (final name in ['midnight', 'daylight', 'terminal'])
+      for (final name in [
+        'midnight', 'obsidian', 'amoled', 'crimson', 'cobalt', 'amber', //
+        'daylight', 'terminal',
+      ])
         AppTheme.parse(await rootBundle.loadString('themes/$name.json')),
     ],
   );
   await controller.load();
+  if (kIsWeb) await controller.restoreSession();
   runApp(MusicApp(controller: controller));
   // A phone keeps the app open for days, so launching is not enough.
   AppLifecycleListener(
-    onResume: controller.cloud.sync,
-    onHide: controller.cloud.flush,
+    onResume: () {
+      player.refresh();
+      controller.cloud.sync();
+    },
+    onHide: () {
+      controller.cloud.flush();
+      if (kIsWeb) unawaited(controller.saveSession());
+    },
   );
   // First, so that both devices do not look for the same songs.
   await controller.cloud.sync();

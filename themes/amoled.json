@@ -1,0 +1,10 @@
+{
+  "name": "AMOLED Pure Black",
+  "vars": {
+    "--background": "#000000",
+    "--surface": "#101010",
+    "--sidebar": "#000000",
+    "--primary": "#1ed760",
+    "--text-muted": "#a8a8a8"
+  }
+}

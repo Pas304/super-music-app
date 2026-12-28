@@ -8,14 +8,26 @@ import '../core/models.dart';
 import '../core/radio.dart';
 import '../providers/artist_catalog.dart';
 import '../providers/music_provider.dart';
+import '../providers/playlist_import.dart' show firstArtist;
 import 'cloud_sync.dart';
 import 'collection_view.dart';
+import 'home_cards.dart';
 import 'import_dialog.dart';
 import 'recognize_page.dart';
 import 'search_page.dart';
 import 'track_list.dart';
 
-const _cover = coverSize;
+const _cover = 150.0;
+
+enum _Shown {
+  all('All'),
+  music('Music'),
+  mixes('Mixes');
+
+  const _Shown(this.label);
+
+  final String label;
+}
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -28,38 +40,57 @@ class _HomePageState extends State<HomePage> {
   int? _sourcesVersion;
   late Future<List<Collection>> _albums;
   late Future<List<Track>> _trending;
-  ({String title, Widget cover, Future<List<Track>> tracks})? _open;
+  var _shown = _Shown.all;
+
+  /// The songs that [_likedAlbums] was looked up for.
+  String? _seeds;
+  Future<List<LikedAlbum>>? _likedAlbums;
+  ({String title, Widget cover, Future<List<Track>> tracks, String? empty})?
+  _open;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final app = AppScope.of(context);
+    final songs = app.albumSeeds;
+    final seeds = [for (final song in songs) song.id].join(' ');
+    if (seeds != _seeds) {
+      _seeds = seeds;
+      _likedAlbums = app.albumsWith(songs);
+    }
     if (app.sourcesVersion == _sourcesVersion) return;
     _sourcesVersion = app.sourcesVersion;
     _albums = topAlbums(app.providers);
     _trending = popular(app.providers);
   }
 
-  void _show(String title, Widget cover, Future<List<Track>> tracks) =>
-      setState(() => _open = (title: title, cover: cover, tracks: tracks));
+  void _show(
+    String title,
+    Widget cover,
+    Future<List<Track>> tracks, {
+    String? empty,
+  }) => setState(
+    () => _open = (title: title, cover: cover, tracks: tracks, empty: empty),
+  );
 
   Future<List<Track>> _mixTracks(AppController app, Mix mix) =>
       loadMix(app.providers, mix, allows: app.recommends);
 
-  Future<List<Track>> _topTracks(AppController app, String artist) async {
-    final found = await findArtist(app.covers, artist);
-    return app.playable(found?.songs ?? const []);
+  Future<void> _play(Future<List<Track>> loading) =>
+      _run(_start(AppScope.of(context), loading));
+
+  Future<void> _start(AppController app, Future<List<Track>> loading) async {
+    final tracks = await loading;
+    if (tracks.isEmpty) {
+      throw const ProviderException('nothing playable here');
+    }
+    await app.player.playTracks(tracks);
   }
 
-  Future<void> _play(Future<List<Track>> loading) async {
-    final app = AppScope.of(context);
+  Future<void> _run(Future<void> playing) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final tracks = await loading;
-      if (tracks.isEmpty) {
-        throw const ProviderException('nothing playable here');
-      }
-      await app.player.playTracks(tracks);
+      await playing;
     } catch (error) {
       messenger.showSnackBar(
         SnackBar(content: Text('Could not play it: ${describeError(error)}')),
@@ -79,6 +110,7 @@ class _HomePageState extends State<HomePage> {
         title: open.title,
         cover: open.cover,
         tracks: open.tracks,
+        empty: open.empty ?? 'Nothing playable here',
         backLabel: 'Home',
         onBack: () => setState(() => _open = null),
       );
@@ -92,45 +124,88 @@ class _HomePageState extends State<HomePage> {
       onPlay: () => app.player.playTracks(tracks, index: i),
       onAdd: () => addToPlaylist(context, () => [tracks[i]]),
     );
+    final names = _names(app);
+    final music = _shown != _Shown.mixes;
+    final mixes = _shown != _Shown.music;
     return ListView(
-      padding: listPadding(context, vertical: 16),
+      padding: listPadding(context, vertical: 12),
       children: [
-        const SyncBanner(),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 8),
-          child: _WaveCard(),
-        ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
-          child: Card(
-            margin: EdgeInsets.zero,
-            clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              leading: const RecognizeButton(),
-              title: const Text('What song is this?'),
-              subtitle: const Text('Let the app listen and name it'),
-              onTap: () => openRecognizer(context),
-            ),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Wrap(
+            spacing: 8,
+            children: [
+              for (final shown in _Shown.values)
+                ChoiceChip(
+                  label: Text(shown.label),
+                  selected: shown == _shown,
+                  showCheckmark: false,
+                  shape: const StadiumBorder(),
+                  selectedColor: app.theme.primary,
+                  labelStyle: shown == _shown
+                      ? TextStyle(
+                          color: Theme.of(context).colorScheme.onPrimary,
+                          fontWeight: FontWeight.bold,
+                        )
+                      : null,
+                  onSelected: (_) => setState(() => _shown = shown),
+                ),
+            ],
           ),
         ),
-        CardRow('Your daily mixes', [
-          for (final mix in app.mixes)
-            CoverCard(
-              art: _MixCover(mix),
-              title: 'Mix ${mix.number}',
-              subtitle: mix.label,
-              byArtists: mix.genre == null,
-              onOpen: () => _show(
-                'Mix ${mix.number}',
-                _MixCover(mix),
-                _mixTracks(app, mix),
+        const SyncBanner(),
+        if (music) _quickGrid(app, names),
+        if (mixes)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: _WaveCard(),
+          ),
+        if (_shown == _Shown.all)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Card(
+              margin: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                leading: const RecognizeButton(),
+                title: const Text('What song is this?'),
+                subtitle: const Text('Let the app listen and name it'),
+                onTap: () => openRecognizer(context),
               ),
-              onPlay: () => _play(_mixTracks(app, mix)),
-              onAdd: () => addToPlaylist(context, () => _mixTracks(app, mix)),
             ),
-        ]),
-        if (app.recent.isNotEmpty || app.playlists.isNotEmpty)
-          CardRow('Jump back in', [
+          ),
+        if (music && app.artists.isNotEmpty)
+          _loading('Albums featuring songs you like', _likedAlbums, (found, i) {
+            final (:album, :artist) = found[i];
+            final cover = PlaylistCover(album.art, size: _cover);
+            Future<List<Track>> songs() async =>
+                app.playable(await albumSongs(app.covers, album));
+            return CoverCard(
+              art: cover,
+              title: album.title,
+              subtitle: artist,
+              onOpen: () => _show(album.title, cover, songs()),
+              onPlay: () => _play(songs()),
+              onAdd: () => addToPlaylist(context, songs),
+            );
+          }),
+        if (mixes && app.artistMix.isNotEmpty)
+          CardRow('Your top mixes', [
+            for (final mix in app.artistMix)
+              CoverCard(
+                key: ValueKey(mix.label),
+                art: ArtistMixCover(mix, size: _cover),
+                title: mix.label,
+                subtitle: 'Your songs and more like them',
+                byArtists: false,
+                onOpen: () => _run(app.playArtistMix(mix)),
+                onPlay: () => _run(app.playArtistMix(mix)),
+                onAdd: () =>
+                    addToPlaylist(context, () => app.artistMixSongs(mix)),
+              ),
+          ]),
+        if (music && (app.recent.isNotEmpty || app.playlists.isNotEmpty))
+          CardRow('Recents', [
             for (final i in Iterable<int>.generate(app.recent.length))
               songCard(app.recent, i),
             for (final playlist in app.playlists)
@@ -139,57 +214,138 @@ class _HomePageState extends State<HomePage> {
                 title: playlist.name,
                 subtitle: 'Playlist',
                 byArtists: false,
-                onOpen: () => _show(
-                  playlist.name,
-                  PlaylistCover(playlist.art, size: _cover),
-                  app.db.playlistTracks(playlist.id),
-                ),
+                onOpen: () => _openPlaylist(app, playlist),
                 onPlay: () => _play(app.db.playlistTracks(playlist.id)),
               ),
           ]),
-        if (app.followedArtists.isNotEmpty)
-          CardRow('Artists you follow', [
-            for (final MapEntry(key: name, value: photo)
-                in app.followedArtists.entries)
-              CoverCard(
-                art: PlaylistCover(photo, size: _cover),
-                title: name,
-                subtitle: 'Artist',
-                byArtists: false,
-                onOpen: () => app.openArtist(name),
-                onPlay: () => _play(_topTracks(app, name)),
+        if (music && names.isNotEmpty)
+          CardRow('Your favorite artists', [
+            for (final name in names.take(20)) ArtistCircle(name),
+          ], height: ArtistCircle.height(context)),
+        if (mixes)
+          CardRow('Made for you', [
+            for (final mix in app.mixes)
+              FeatureCard(
+                art: _MixCover(mix),
+                title: 'Daily Mix ${mix.number}',
+                subtitle: mix.genre == null
+                    ? 'With ${mix.label} and more like them'
+                    : 'Popular in ${mix.label}',
+                songs: [for (final t in mix.tracks.take(4)) t.title].join(', '),
+                onOpen: () => _show(
+                  'Daily Mix ${mix.number}',
+                  _MixCover(mix),
+                  _mixTracks(app, mix),
+                ),
+                onSave: () =>
+                    addToPlaylist(context, () => _mixTracks(app, mix)),
+                onPlay: () => _play(_mixTracks(app, mix)),
               ),
-          ]),
-        _loading(
-          'Top albums',
-          _albums,
-          (albums, i) => CoverCard(
-            art: PlaylistCover(albums[i].art, size: _cover),
-            title: albums[i].title,
-            subtitle: albums[i].artist,
-            onOpen: () => _show(
-              albums[i].title,
-              PlaylistCover(albums[i].art, size: _cover),
-              _albumTracks(app, albums[i]),
+          ], height: FeatureCard.height(context)),
+        if (music) ...[
+          _loading(
+            'Top albums',
+            _albums,
+            (albums, i) => CoverCard(
+              art: PlaylistCover(albums[i].art, size: _cover),
+              title: albums[i].title,
+              subtitle: albums[i].artist,
+              onOpen: () => _show(
+                albums[i].title,
+                PlaylistCover(albums[i].art, size: _cover),
+                _albumTracks(app, albums[i]),
+              ),
+              onPlay: () => _play(_albumTracks(app, albums[i])),
+              onAdd: () =>
+                  addToPlaylist(context, () => _albumTracks(app, albums[i])),
             ),
-            onPlay: () => _play(_albumTracks(app, albums[i])),
-            onAdd: () =>
-                addToPlaylist(context, () => _albumTracks(app, albums[i])),
           ),
-        ),
-        _loading('Trending', _trending, songCard),
+          _loading('Trending', _trending, songCard),
+        ],
       ],
+    );
+  }
+
+  /// Followed artists first, then those of the user's songs.
+  static List<String> _names(AppController app) {
+    final seen = <String>{};
+    return [
+      for (final name in [
+        ...app.followedArtists.keys,
+        for (final artist in app.artists) artist.name,
+      ])
+        if (seen.add(name.toLowerCase())) name,
+    ];
+  }
+
+  void _openPlaylist(AppController app, Playlist playlist) => _show(
+    playlist.name,
+    PlaylistCover(playlist.art, size: coverSize),
+    app.db.playlistTracks(playlist.id),
+  );
+
+  /// The liked songs, up to four playlists, and the artists heard last.
+  Widget _quickGrid(AppController app, List<String> names) {
+    final size = QuickTile.height(context);
+    final playlists = app.playlists.take(4);
+    final artists = {
+      for (final track in app.recent)
+        if (track.artist != 'Unknown artist') firstArtist(track.artist),
+      ...names,
+    }.take(7 - playlists.length);
+    final tiles = [
+      QuickTile(
+        art: const LikedCover(),
+        title: 'Liked Songs',
+        onTap: () => _show(
+          'Liked Songs',
+          const LikedCover(),
+          app.db.likedTracks(),
+          empty: 'Songs that you give a heart show up here',
+        ),
+      ),
+      for (final playlist in playlists)
+        QuickTile(
+          art: PlaylistCover(playlist.art, size: size),
+          title: playlist.name,
+          onTap: () => _openPlaylist(app, playlist),
+        ),
+      for (final name in artists)
+        QuickTile(
+          key: ValueKey(name),
+          art: ArtistPhoto(name, size: size),
+          title: name,
+          onTap: () => app.openArtist(name),
+        ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        spacing: 8,
+        children: [
+          for (var i = 0; i < tiles.length; i += 2)
+            Row(
+              spacing: 8,
+              children: [
+                Expanded(child: tiles[i]),
+                Expanded(
+                  child: i + 1 < tiles.length ? tiles[i + 1] : const SizedBox(),
+                ),
+              ],
+            ),
+        ],
+      ),
     );
   }
 
   Widget _loading<T>(
     String title,
-    Future<List<T>> items,
+    Future<List<T>>? items,
     Widget Function(List<T> items, int index) card,
   ) => FutureBuilder(
     future: items,
     builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
+      if (!snapshot.hasData && !snapshot.hasError) {
         return CardRow(title, const [], message: 'Loading…');
       }
       final items = snapshot.data;
@@ -210,11 +366,14 @@ class _HomePageState extends State<HomePage> {
 
 /// A heading over cards that scroll sideways, by drag, trackpad or arrows.
 class CardRow extends StatefulWidget {
-  const CardRow(this.title, this.cards, {super.key, this.message});
+  const CardRow(this.title, this.cards, {super.key, this.message, this.height});
 
   final String title;
   final List<Widget> cards;
   final String? message;
+
+  /// That of a [CoverCard] if null.
+  final double? height;
 
   @override
   State<CardRow> createState() => _CardRowState();
@@ -273,7 +432,9 @@ class _CardRowState extends State<CardRow> {
         )
       else
         SizedBox(
-          height: _cover + 24 + MediaQuery.textScalerOf(context).scale(44),
+          height:
+              widget.height ??
+              _cover + 24 + MediaQuery.textScalerOf(context).scale(44),
           child: ScrollConfiguration(
             // By default a mouse cannot drag a list.
             behavior: ScrollConfiguration.of(context)
@@ -555,8 +716,8 @@ class _WaveCardState extends State<_WaveCard>
               ),
             ),
             Container(
-              constraints: const BoxConstraints(minHeight: 240),
-              padding: const EdgeInsets.all(24),
+              constraints: const BoxConstraints(minHeight: 128),
+              padding: const EdgeInsets.all(20),
               child: DefaultTextStyle.merge(
                 style: const TextStyle(color: Colors.white),
                 child: Row(
@@ -568,7 +729,7 @@ class _WaveCardState extends State<_WaveCard>
                         children: [
                           Text(
                             'My Wave',
-                            style: Theme.of(context).textTheme.displaySmall
+                            style: Theme.of(context).textTheme.headlineMedium
                                 ?.copyWith(
                                   color: Colors.white,
                                   fontWeight: FontWeight.w900,
@@ -590,14 +751,14 @@ class _WaveCardState extends State<_WaveCard>
                         final playing = active && player.player.playing;
                         return IconButton.filled(
                           tooltip: playing ? 'Pause My Wave' : 'Play My Wave',
-                          iconSize: 56,
+                          iconSize: 40,
                           style: IconButton.styleFrom(
                             backgroundColor: Colors.white,
                             foregroundColor: Colors.black,
                           ),
                           icon: _starting
                               ? const SizedBox.square(
-                                  dimension: 56,
+                                  dimension: 40,
                                   child: CircularProgressIndicator(),
                                 )
                               : Icon(playing ? Icons.pause : Icons.play_arrow),

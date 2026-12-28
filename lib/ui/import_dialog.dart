@@ -10,14 +10,16 @@ import '../providers/playlist_links.dart';
 import 'missing_songs.dart';
 
 class ImportDialog extends StatefulWidget {
-  const ImportDialog({super.key});
+  const ImportDialog({super.key, this.link = ''});
+
+  final String link;
 
   @override
   State<ImportDialog> createState() => _ImportDialogState();
 }
 
 class _ImportDialogState extends State<ImportDialog> {
-  final _link = TextEditingController();
+  late final _link = TextEditingController(text: widget.link);
   bool _loading = false;
   String? _error;
 

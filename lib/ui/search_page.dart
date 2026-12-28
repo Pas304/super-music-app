@@ -27,11 +27,15 @@ class OpenedTracks extends StatelessWidget {
     required this.backLabel,
     required this.onBack,
     this.cover,
+    this.empty = 'Nothing playable here',
   });
 
   final String title;
   final Widget? cover;
   final Future<List<Track>> tracks;
+
+  /// Shown when there are none.
+  final String empty;
   final String backLabel;
   final VoidCallback onBack;
 
@@ -68,7 +72,7 @@ class OpenedTracks extends StatelessWidget {
                   : Text(
                       snapshot.hasError
                           ? 'Unavailable: ${describeError(snapshot.error)}'
-                          : 'Nothing playable here',
+                          : empty,
                     ),
             ),
           ),
@@ -90,6 +94,7 @@ class _SearchPageState extends State<SearchPage> {
   /// As typed; [_query] is what the sources were asked for.
   String _typed = '';
   String _query = '';
+  String? _shared;
   Timer? _pause;
 
   /// Stops the requests of the search before.
@@ -103,9 +108,15 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final version = AppScope.of(context).sourcesVersion;
-    if (version == _sourcesVersion) return;
-    _sourcesVersion = version;
+    final app = AppScope.of(context);
+    if (app.sharedSearch case final shared?) {
+      app.sharedSearch = null;
+      _open = null;
+      _typed = _shared = shared;
+    } else if (app.sourcesVersion == _sourcesVersion) {
+      return;
+    }
+    _sourcesVersion = app.sourcesVersion;
     _run();
   }
 
@@ -167,6 +178,7 @@ class _SearchPageState extends State<SearchPage> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24),
           child: TextFormField(
+            key: ValueKey(_shared),
             initialValue: _typed,
             textInputAction: TextInputAction.search,
             decoration: const InputDecoration(

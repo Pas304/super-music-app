@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/app_controller.dart';
 import '../providers/music_provider.dart';
 import 'cloud_sync.dart';
+import 'settings_cards.dart';
 import 'track_list.dart';
 
 const _gigabyte = 1024 * 1024 * 1024;
@@ -78,6 +79,10 @@ class SettingsPage extends StatelessWidget {
             padding: listPadding(context),
             children: [
               const SyncCard(),
+              if (kIsWeb) ...[
+                heading('Lock screen and Control Center'),
+                const LockScreenStatus(),
+              ],
               if (!kIsWeb) ...[
                 heading('Streaming'),
                 SwitchListTile(
@@ -175,6 +180,7 @@ class SettingsPage extends StatelessWidget {
                       : null,
                   onTap: () => app.selectTheme(theme),
                 ),
+              const AccentPicker(),
               ListTile(
                 leading: const Icon(Icons.file_open),
                 title: const Text('Import theme from JSON'),

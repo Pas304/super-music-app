@@ -415,6 +415,8 @@ class MusicDatabase {
         found: SyncData.foundSongs(await setting('found_songs')),
         blockedSongs: await strings('blocked_songs'),
         blockedArtists: await strings('blocked_artists'),
+        theme: await setting('theme'),
+        accent: await setting('accent'),
       ),
       ids: ids,
       playlistTracks: playlistTracks,
@@ -546,6 +548,17 @@ class MusicDatabase {
         'value': found,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
+    for (final (key, old, now) in [
+      ('theme', local.theme, merged.theme),
+      ('accent', local.accent, merged.accent),
+    ]) {
+      if (now == null || now == old) continue;
+      changed = true;
+      batch.insert('settings', {
+        'key': key,
+        'value': now,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
     await batch.commit(noResult: true);
     final held = changed ? (await _syncData(txn)).data : before.data;
     return (merged: merged, held: aligned(held, merged), changed: changed);
@@ -581,12 +594,12 @@ class MusicDatabase {
     ),
   );
 
-  Future<List<Track>> recentTracks() async => _tracks(
+  Future<List<Track>> recentTracks({int limit = 12}) async => _tracks(
     await _db.query(
       'tracks',
       where: 'played_at IS NOT NULL',
       orderBy: 'played_at DESC',
-      limit: 12,
+      limit: limit,
     ),
   );
 

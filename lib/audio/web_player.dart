@@ -1,3 +1,5 @@
+import 'dart:js_interop';
+
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:just_audio_web/just_audio_web.dart';
 
@@ -30,3 +32,16 @@ class _WebPlugin extends JustAudioPlugin {
 }
 
 void fixWebPlayer() => JustAudioPlatform.instance = _WebPlugin();
+
+/// In `web/session.js`, like the others.
+@JS()
+external bool isInstalled();
+
+@JS()
+external bool isSilenced();
+
+@JS('onShared')
+external void _onShared(JSFunction listener);
+
+/// Tells [listener] about links and words that were shared with the app.
+void onShared(void Function(String text) listener) => _onShared(listener.toJS);
