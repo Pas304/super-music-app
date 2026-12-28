@@ -12,8 +12,10 @@ import '../lyrics/lyrics.dart';
 import '../providers/artist_catalog.dart';
 import '../providers/cover_art.dart';
 import '../providers/local_provider.dart';
+import '../providers/music_info.dart';
 import '../providers/music_provider.dart';
 import '../providers/playlist_import.dart';
+import '../providers/recognizer.dart' show FoundSong;
 import '../theme/app_theme.dart';
 import 'cloud_sync.dart';
 import 'database.dart';
@@ -56,6 +58,7 @@ class AppController extends ChangeNotifier {
   final PlayerHandler player;
   final LyricsService lyrics;
   final CoverArt covers;
+  final info = MusicInfo();
   late final CloudSync cloud;
 
   /// Whether Home should offer to set up [cloud].
@@ -76,6 +79,9 @@ class AppController extends ChangeNotifier {
 
   /// Names in lower case.
   final blockedArtists = <String>{};
+
+  /// Photos by name.
+  final followedArtists = <String, String?>{};
   AppTheme theme;
   List<double> eqGains = eqPresets['Flat']!;
   int cacheLimit = PlayerHandler.defaultCacheLimit;
@@ -135,6 +141,9 @@ class AppController extends ChangeNotifier {
       }
     }
     await covers.load();
+    if (await db.setting('followed_artists') case final String saved) {
+      followedArtists.addAll((jsonDecode(saved) as Map).cast());
+    }
     await _reloadShared();
     await cloud.load();
     offerSync = await db.setting('sync_declined') == null;
@@ -231,7 +240,11 @@ class AppController extends ChangeNotifier {
       likedIds: likedIds,
       allows: recommends,
     );
-    await player.playTracks(await wave.next(), more: wave.next);
+    await player.playTracks(
+      await wave.next(),
+      more: wave.next,
+      from: 'My Wave',
+    );
   }
 
   /// Plays [seed] and then, without end, songs like it.
@@ -245,7 +258,11 @@ class AppController extends ChangeNotifier {
       likedIds: const {},
       allows: (track) => seeds.contains(track) || recommends(track),
     );
-    await player.playTracks(await station.next(), more: station.next);
+    await player.playTracks(
+      await station.next(),
+      more: station.next,
+      from: '${firstArtist(seeds.first.artist)} mix',
+    );
   }
 
   /// Whether mixes, My Wave and stations may pick [track].
@@ -253,6 +270,60 @@ class AppController extends ChangeNotifier {
       !blockedSongs.contains(songKey(track)) &&
       !artistNames(track.artist)
           .any((name) => blockedArtists.contains(name.toLowerCase()));
+
+  /// shortcut: only on this device, add it to [SyncData] to share it.
+  Future<void> toggleFollow(String artist, String? photo) async {
+    if (followedArtists.containsKey(artist)) {
+      followedArtists.remove(artist);
+    } else {
+      followedArtists[artist] = photo;
+    }
+    notifyListeners();
+    await db.saveSetting('followed_artists', jsonEncode(followedArtists));
+  }
+
+  /// Who wrote and produced [track], as far as YouTube Music says.
+  Future<Credits> credits(Track track) async {
+    var song = track;
+    if (track.providerId != youTube) {
+      final found = await _onYouTube((
+        title: track.title,
+        artist: track.artist,
+        duration: track.duration,
+      ));
+      if (found == null) return const {};
+      song = found;
+    }
+    return info.credits(song.uri);
+  }
+
+  Future<Track?> _onYouTube(ImportedSong song) =>
+      _match(ProviderRegistry()..register(providers[youTube]), song);
+
+  /// A recording of [found] to play, or null if no source has it.
+  Future<Track?> playableSong(FoundSong found) async {
+    final song = (
+      title: found.title,
+      artist: found.artist,
+      duration: found.duration,
+    );
+    final track = await _match(providers, song);
+    if (track == null || track.providerId == 'local') return track;
+    final release = await covers
+        .find(song)
+        .then<Release?>((r) => r, onError: (_) => null);
+    if (release != null) await covers.save(track.id, release);
+    return track;
+  }
+
+  Future<Track?> _match(ProviderRegistry sources, ImportedSong song) async =>
+      (await matchSongs(
+        sources,
+        [song],
+        onProgress: (_, _) {},
+        cancelled: () => false,
+        retryDelay: Duration.zero,
+      )).single;
 
   Future<void> toggleBlockedSong(Track track) =>
       _toggleBlocked('blocked_songs', blockedSongs, songKey(track));

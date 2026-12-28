@@ -60,8 +60,19 @@ Pictures of SoundCloud uploaders are never shown.
 **Artist pages.** Click an artist's name anywhere for their photo, top tracks, albums and **Play Artist Mix**. They come
 from Deezer; for an artist it does not know, the page lists what the sources have.
 
+**Now Playing** scrolls from the player to the lyrics, the artist, the credits and more songs by the artist. The audience
+number, the biography and the writers and producers come from YouTube Music's pages, for the songs that it lists. Artists
+you follow are kept on that device only.
+
 **Data Saver** (Settings) picks light streams, 96 kbps AAC on SoundCloud and up to about 128 kbps on YouTube.
 It loads only the next song ahead and never fetches a song twice; a song you pick by hand is not saved.
+
+## Identify a song
+
+The soundwave button in the search field, or **What song is this?** on Home, records 8 seconds with the microphone and
+sends them to [AudD](https://audd.io), which names the song. The app uses AudD's public test token, which allows about 10
+recognitions a day; put your own in `lib/providers/recognizer.dart` for more. Without a microphone, type some of the
+lyrics instead. Humming is not recognized. "Recently found" is kept on that device only.
 
 ## Import a playlist
 

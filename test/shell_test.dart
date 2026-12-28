@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -20,6 +21,7 @@ import 'package:super_music_app/theme/app_theme.dart';
 import 'package:super_music_app/ui/now_playing.dart';
 import 'package:super_music_app/ui/player_bar.dart';
 import 'package:super_music_app/ui/queue.dart';
+import 'package:super_music_app/ui/recognize_page.dart';
 import 'package:super_music_app/ui/track_list.dart';
 
 class FakeOnline
@@ -55,7 +57,9 @@ class FakeOnline
     _track('Album song'),
   ];
   @override
-  Future<Uri> resolve(Track track) => throw UnimplementedError();
+  Future<Uri> resolve(Track track) => track.uri == 'slow'
+      ? Completer<Uri>().future
+      : throw UnimplementedError();
 }
 
 const liked = Track(
@@ -376,8 +380,75 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(find.byType(KaraokeScreen), findsNothing);
 
+      unawaited(
+        controller.player.playTracks([
+          const Track(
+            id: 'online:slow',
+            providerId: 'online',
+            title: 'A long title for a song that takes its time (feat. Guest)',
+            artist: 'Main, Second',
+            uri: 'slow',
+          ),
+        ], from: 'Some playlist'),
+      );
+      await tester.pump();
       openNowPlaying(tester.element(find.text('My Wave')));
       await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull);
+      expect(find.text('Some playlist'), findsOneWidget);
+      final page = find.descendant(
+        of: find.byType(NowPlaying),
+        matching: find.byType(ListView),
+      );
+      expect(find.byTooltip('Repeat: off').hitTestable(), findsWidgets);
+      for (final section in [
+        'Show lyrics',
+        'About the artist',
+        'Credits',
+        'Explore Main',
+      ]) {
+        await tester.dragUntilVisible(
+          find.text(section),
+          page.first,
+          const Offset(0, -100),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: section);
+        if (section == 'About the artist') {
+          await tester.ensureVisible(find.text('Follow'));
+          await tester.pump();
+          await tester.tap(find.text('Follow'));
+          await tester.pump();
+          expect(find.text('Following'), findsOneWidget);
+          expect(controller.followedArtists.keys, ['Main']);
+        }
+      }
+      // The header has taken the player's place.
+      expect(find.text('Some playlist'), findsNothing);
+      await tester.tap(find.byTooltip('Close player'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+
+      await tester.runAsync(
+        () => controller.db.saveSetting(
+          'found_songs',
+          '[{"title":"Heard","artist":"Someone","ms":null,"art":null}]',
+        ),
+      );
+      openRecognizer(tester.element(find.text('My Wave')));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byTooltip('Tap to identify'), findsOneWidget);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+      await tap('Heard');
+      expect(find.text('None of your sources has this song'), findsOneWidget);
       expect(tester.takeException(), isNull);
       // The next layout would otherwise share this in-memory database.
       await tester.runAsync(controller.db.close);

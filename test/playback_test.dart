@@ -34,6 +34,14 @@ class FakeEngine extends AudioPlayerPlatform {
     return SeekResponse();
   }
 
+  @override
+  Future<ConcatenatingMoveResponse> concatenatingMove(
+    ConcatenatingMoveRequest request,
+  ) async {
+    _songs.insert(request.newIndex, _songs.removeAt(request.currentIndex));
+    return ConcatenatingMoveResponse();
+  }
+
   var _songs = <AudioSourceMessage>[];
 
   Duration _report(int index) {
@@ -189,6 +197,25 @@ void main() {
     await found('a');
     expect(loaded(), ['load b']);
     expect(player.track?.title, 'b');
+  });
+
+  test('shuffles only what comes after the current song', () async {
+    final names = [for (var i = 0; i < 30; i++) '$i'];
+    for (final name in names) {
+      provider.lookups[name] = Completer()..complete();
+    }
+    await player.playTracks(names.map(song).toList(), index: 2, from: 'Mix');
+    await settle();
+    await player.shuffleNext();
+    final order = [
+      for (final source in player.player.sequence) (source.tag as Track).title,
+    ];
+    expect(order.take(3), ['0', '1', '2']);
+    expect(order, isNot(names));
+    expect(order.toSet(), names.toSet());
+    expect(order.length, 30);
+    expect(player.track?.title, '2');
+    expect(player.from, 'Mix');
   });
 
   test('the old song stops at the tap', () async {

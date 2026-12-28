@@ -63,9 +63,9 @@ Future<ImportedPlaylist> _youTube(String list, http.Client client) async {
         );
 
   var json = await page();
-  final header = _all(json, 'musicResponsiveHeaderRenderer').firstOrNull;
+  final header = allUnder(json, 'musicResponsiveHeaderRenderer').firstOrNull;
   // What is below the playlist's own shelf are suggestions.
-  final shelf = _all(json, 'musicPlaylistShelfRenderer').firstOrNull;
+  final shelf = allUnder(json, 'musicPlaylistShelfRenderer').firstOrNull;
   if (shelf == null) {
     throw const ProviderException(
       'YouTube did not show this playlist. Check that it is public',
@@ -77,8 +77,8 @@ Future<ImportedPlaylist> _youTube(String list, http.Client client) async {
   json = shelf;
   final seen = <String>{};
   while (true) {
-    for (final row in _all(json, 'musicResponsiveListItemRenderer')) {
-      final type = _all(row, 'musicVideoType').firstOrNull;
+    for (final row in allUnder(json, 'musicResponsiveListItemRenderer')) {
+      final type = allUnder(row, 'musicVideoType').firstOrNull;
       final song = _youTubeSong(row as Map, type);
       if (song == null) continue;
       final isStudio = type == 'MUSIC_VIDEO_TYPE_ATV';
@@ -86,15 +86,15 @@ Future<ImportedPlaylist> _youTube(String list, http.Client client) async {
       songs.add(song);
       arts.add(isStudio ? _picture(row['thumbnail']) : null);
     }
-    final more = _all(
+    final more = allUnder(
       json,
       'continuationItemRenderer',
-    ).expand((item) => _all(item, 'token')).firstOrNull;
+    ).expand((item) => allUnder(item, 'token')).firstOrNull;
     if (more is! String || !seen.add(more)) break;
     json = await page(more);
   }
   // An album comes without a header, but its songs name it and have its cover.
-  final album = switch (_all(shelf, 'flexColumns').firstOrNull) {
+  final album = switch (allUnder(shelf, 'flexColumns').firstOrNull) {
     [_, _, final column, ...] => column,
     _ => null,
   };
@@ -151,26 +151,26 @@ ImportedSong? _youTubeSong(Map row, Object? type) {
 
 /// The largest of the thumbnails in [node].
 String? _picture(Object? node) =>
-    switch (_all(node, 'thumbnails').firstOrNull) {
+    switch (allUnder(node, 'thumbnails').firstOrNull) {
       [..., {'url': final String url}] => url,
       _ => null,
     };
 
 Iterable<Map> _runs(Object? node) =>
-    _all(node, 'runs').expand((runs) => (runs as List).cast<Map>());
+    allUnder(node, 'runs').expand((runs) => (runs as List).cast<Map>());
 
 /// Every value under [key] in [node], in order.
-Iterable<Object?> _all(Object? node, String key) sync* {
+Iterable<Object?> allUnder(Object? node, String key) sync* {
   if (node is List) {
     for (final item in node) {
-      yield* _all(item, key);
+      yield* allUnder(item, key);
     }
   } else if (node is Map) {
     for (final MapEntry(key: name, :value) in node.entries) {
       if (name == key) {
         yield value;
       } else {
-        yield* _all(value, key);
+        yield* allUnder(value, key);
       }
     }
   }

@@ -108,6 +108,13 @@ test('relays only the catalogue lookups that the app makes', async (t) => {
   }
   assert.equal(asked.length, 3);
 
+  await ask('artists=AC%2FDC');
+  await ask('about=MPTCa_-1');
+  const [artists, about] = asked.splice(3).map((a) => JSON.parse(a[2]));
+  assert.equal(artists.query, 'AC/DC');
+  assert.equal(about.browseId, 'MPTCa_-1');
+  assert.equal((await ask('about=FEmusic_home')).status, 400);
+
   await ask('lyrics=lrclib/search&track_name=a%26b&artist_name=c');
   await ask('lyrics=netease/song/lyric&id=1&lv=1');
   await ask('lyrics=ovh&artist=AC%2FDC&title=T.N.T.');

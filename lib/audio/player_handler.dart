@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:crypto/crypto.dart';
@@ -125,6 +126,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// that was picked by hand streams right away and is not saved.
   bool dataSaver = false;
   Future<List<Track>> Function()? _more;
+
+  /// The playlist, album or mix that the queue is from.
+  String? from;
   bool _extending = false;
 
   bool get _hasVideo => browser || hasYouTubePlayer;
@@ -157,7 +161,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final (:tracks, :index, :more) = _picked!;
     final next = index + step;
     if (next < 0 || next >= tracks.length) return false;
-    unawaited(playTracks(tracks, index: next, more: more));
+    unawaited(playTracks(tracks, index: next, more: more, from: from));
     return true;
   }
 
@@ -248,7 +252,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Gives the next song its address, or starts over at the current one if it
   /// still has none.
   void _lookUpLate() {
-    if (!_hasVideo || _starting) return;
+    if (!_hasVideo || _starting || _shuffling) return;
     if (_isSilence(_current)) {
       if (player.playing) _restart();
       return;
@@ -287,6 +291,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       [for (final source in player.sequence) source.tag as Track],
       index: player.currentIndex,
       more: _more,
+      from: from,
     ),
   );
 
@@ -307,8 +312,10 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     List<Track> tracks, {
     int? index,
     Future<List<Track>> Function()? more,
+    String? from,
   }) async {
     final request = ++_request;
+    this.from = from;
     if (index == null) {
       index = tracks.indexWhere(_queueable);
       if (index < 0) index = 0;
@@ -415,6 +422,41 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       unawaited(play());
     } catch (error) {
       _errors.add('Could not queue ${tracks.first.title}: $error');
+    }
+  }
+
+  bool _shuffling = false;
+
+  /// Shuffles what comes after the current song.
+  Future<void> shuffleNext() async {
+    if (_shuffling) return;
+    if (_outsideQueue) {
+      final (:tracks, :index, :more) = _picked!;
+      final rest = tracks.skip(index + 1).toList()..shuffle();
+      final order = [...tracks.take(index + 1), ...rest];
+      if (_starting) {
+        return playTracks(order, index: index, more: more, from: from);
+      }
+      _picked = (tracks: order, index: index, more: more);
+      return;
+    }
+    _shuffling = true;
+    final request = _request;
+    final random = Random();
+    try {
+      // Every move changes the queue, so it is looked at anew each time.
+      for (
+        var i = (player.currentIndex ?? 0) + 1;
+        i < player.sequence.length - 1 && request == _request;
+        i++
+      ) {
+        if (i <= (player.currentIndex ?? 0)) continue;
+        final pick = i + random.nextInt(player.sequence.length - i);
+        if (pick != i) await player.moveAudioSource(pick, i);
+      }
+    } finally {
+      _shuffling = false;
+      _lookUpLate();
     }
   }
 

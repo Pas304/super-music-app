@@ -6,10 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import '../core/app_controller.dart';
 import '../core/models.dart';
 import '../core/radio.dart';
+import '../providers/artist_catalog.dart';
 import '../providers/music_provider.dart';
 import 'cloud_sync.dart';
 import 'collection_view.dart';
 import 'import_dialog.dart';
+import 'recognize_page.dart';
 import 'search_page.dart';
 import 'track_list.dart';
 
@@ -43,6 +45,11 @@ class _HomePageState extends State<HomePage> {
 
   Future<List<Track>> _mixTracks(AppController app, Mix mix) =>
       loadMix(app.providers, mix, allows: app.recommends);
+
+  Future<List<Track>> _topTracks(AppController app, String artist) async {
+    final found = await findArtist(app.covers, artist);
+    return app.playable(found?.songs ?? const []);
+  }
 
   Future<void> _play(Future<List<Track>> loading) async {
     final app = AppScope.of(context);
@@ -93,6 +100,19 @@ class _HomePageState extends State<HomePage> {
           padding: EdgeInsets.symmetric(horizontal: 8),
           child: _WaveCard(),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+          child: Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: const RecognizeButton(),
+              title: const Text('What song is this?'),
+              subtitle: const Text('Let the app listen and name it'),
+              onTap: () => openRecognizer(context),
+            ),
+          ),
+        ),
         CardRow('Your daily mixes', [
           for (final mix in app.mixes)
             CoverCard(
@@ -125,6 +145,19 @@ class _HomePageState extends State<HomePage> {
                   app.db.playlistTracks(playlist.id),
                 ),
                 onPlay: () => _play(app.db.playlistTracks(playlist.id)),
+              ),
+          ]),
+        if (app.followedArtists.isNotEmpty)
+          CardRow('Artists you follow', [
+            for (final MapEntry(key: name, value: photo)
+                in app.followedArtists.entries)
+              CoverCard(
+                art: PlaylistCover(photo, size: _cover),
+                title: name,
+                subtitle: 'Artist',
+                byArtists: false,
+                onOpen: () => app.openArtist(name),
+                onPlay: () => _play(_topTracks(app, name)),
               ),
           ]),
         _loading(

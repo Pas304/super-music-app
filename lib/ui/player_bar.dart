@@ -371,7 +371,19 @@ class TransportControls extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        const SizedBox(width: 48), // Balances the repeat button.
+        IconButton(
+          tooltip: 'Shuffle what is next',
+          icon: const Icon(Icons.shuffle),
+          onPressed: () async {
+            final messenger = ScaffoldMessenger.of(context);
+            await handler.shuffleNext();
+            messenger
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                const SnackBar(content: Text('Shuffled what is next')),
+              );
+          },
+        ),
         IconButton(
           tooltip: 'Previous',
           icon: const Icon(Icons.skip_previous),
@@ -452,7 +464,9 @@ class _SeekBarState extends State<SeekBar> {
                       ),
                     ),
                   ),
-                  Text(formatDuration(length)),
+                  Text(
+                    '-${formatDuration(length - Duration(milliseconds: value.round()))}',
+                  ),
                   const SizedBox(width: 8),
                 ],
               );

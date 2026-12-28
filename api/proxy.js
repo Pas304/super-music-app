@@ -212,8 +212,14 @@ async function askMusic(what, question) {
   return (await get(url, { 'Content-Type': 'application/json' }, { method: 'POST', body })).json();
 }
 
-const searchMusic = (query) =>
-  askMusic('search', { query, params: 'EgWKAQIIAWoKEAkQBRAKEAMQBA==' }); // Songs only.
+const SONGS = 'EgWKAQIIAWoKEAkQBRAKEAMQBA==';
+const ARTISTS = 'EgWKAQIgAWoKEAkQChAFEAMQBA==';
+
+/** An artist's page, or the credits of a song. */
+function readAbout(id) {
+  if (!/^(UC|MPTC)[\w-]+$/.test(id)) throw new HttpError(400, 'unknown request');
+  return askMusic('browse', { browseId: id });
+}
 
 function readYouTube(list, more) {
   if (!/^[\w-]+$/.test(list) || !/^[\w%=-]*$/.test(more ?? '')) throw new HttpError(400, 'unknown request');
@@ -248,13 +254,15 @@ module.exports = async (req, res) => {
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   if (req.method === 'OPTIONS') return res.writeHead(204).end();
   const query = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams);
-  const { path, stream: id, light, music, youtube, more, apple, deezer, lyrics, ...rest } = query;
+  const { path, stream: id, light, music, artists, about, youtube, more, apple, deezer, lyrics, ...rest } = query;
   try {
     if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'only GET is allowed');
     if (/^\d+$/.test(id ?? '')) return await stream(req, res, id, light === '1');
     let answer;
     let keep = 86400;
-    if (music) answer = await searchMusic(music);
+    if (music) answer = await askMusic('search', { query: music, params: SONGS });
+    else if (artists) answer = await askMusic('search', { query: artists, params: ARTISTS });
+    else if (about) answer = await readAbout(about);
     else if (youtube || apple) {
       answer = await (youtube ? readYouTube(youtube, more) : readApple(apple));
       keep = 300; // People change their playlists.

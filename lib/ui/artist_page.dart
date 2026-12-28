@@ -122,8 +122,10 @@ class _ArtistPageState extends State<ArtistPage> {
                             _open = (album: album, tracks: _albumTracks(album)),
                       ),
                       onPlay: () => _play(
-                        () async =>
-                            app.player.playTracks(await _albumTracks(album)),
+                        () async => app.player.playTracks(
+                          await _albumTracks(album),
+                          from: album.title,
+                        ),
                       ),
                       onAdd: () =>
                           addToPlaylist(context, () => _albumTracks(album)),
@@ -160,18 +162,25 @@ class _ArtistPageState extends State<ArtistPage> {
                     ?.copyWith(fontWeight: FontWeight.w900),
               ),
               const SizedBox(height: 12),
-              FutureBuilder(
-                future: _songs,
-                builder: (context, snapshot) {
-                  final songs = snapshot.data ?? const [];
-                  return FilledButton.icon(
-                    onPressed: songs.isEmpty
-                        ? null
-                        : () => _play(() => app.playMix(songs)),
-                    icon: const Icon(Icons.play_arrow),
-                    label: const Text('Play Artist Mix'),
-                  );
-                },
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FutureBuilder(
+                    future: _songs,
+                    builder: (context, snapshot) {
+                      final songs = snapshot.data ?? const [];
+                      return FilledButton.icon(
+                        onPressed: songs.isEmpty
+                            ? null
+                            : () => _play(() => app.playMix(songs)),
+                        icon: const Icon(Icons.play_arrow),
+                        label: const Text('Play Artist Mix'),
+                      );
+                    },
+                  ),
+                  FollowButton(name, photo),
+                ],
               ),
             ],
           ),
@@ -190,7 +199,9 @@ class _ArtistPageState extends State<ArtistPage> {
         );
       }
       final songs = snapshot.data ?? const [];
-      if (songs.isNotEmpty) return TrackList(tracks: songs, shrinkWrap: true);
+      if (songs.isNotEmpty) {
+        return TrackList(tracks: songs, from: widget.name, shrinkWrap: true);
+      }
       return ListTile(
         title: Text(
           snapshot.hasError
@@ -200,4 +211,23 @@ class _ArtistPageState extends State<ArtistPage> {
       );
     },
   );
+}
+
+/// Puts the artist called [name] on Home, or takes it off.
+class FollowButton extends StatelessWidget {
+  const FollowButton(this.name, this.photo, {super.key});
+
+  final String name;
+  final String? photo;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return OutlinedButton(
+      onPressed: () => app.toggleFollow(name, photo),
+      child: Text(
+        app.followedArtists.containsKey(name) ? 'Following' : 'Follow',
+      ),
+    );
+  }
 }

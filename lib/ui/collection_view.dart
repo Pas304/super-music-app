@@ -106,6 +106,7 @@ class _CollectionViewState extends State<CollectionView> {
     return TrackList(
       tracks: shown,
       queue: tracks,
+      from: widget.title,
       removeLabel: widget.removeLabel,
       onRemove: widget.onRemove,
       onReorder: widget.onReorder == null ? null : _move,
@@ -196,7 +197,10 @@ class _CollectionViewState extends State<CollectionView> {
                       icon: const Icon(Icons.play_arrow),
                       onPressed: tracks.isEmpty
                           ? null
-                          : () => app.player.playTracks(tracks),
+                          : () => app.player.playTracks(
+                              tracks,
+                              from: widget.title,
+                            ),
                     ),
                     OutlinedButton.icon(
                       onPressed: tracks.isEmpty
@@ -214,7 +218,7 @@ class _CollectionViewState extends State<CollectionView> {
                       icon: const Icon(Icons.add),
                       label: const Text('Add to queue'),
                     ),
-                    ShuffleButton(tracks),
+                    ShuffleButton(tracks, from: widget.title),
                     ?widget.menu,
                   ],
                 ),

@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../providers/music_provider.dart';
 import 'collection_view.dart';
 import 'import_dialog.dart';
+import 'recognize_page.dart';
 import 'track_list.dart';
 
 String describeError(Object? error) => switch (error) {
@@ -170,6 +171,7 @@ class _SearchPageState extends State<SearchPage> {
             textInputAction: TextInputAction.search,
             decoration: const InputDecoration(
               prefixIcon: Icon(Icons.search),
+              suffixIcon: RecognizeButton(),
               labelText: 'Songs, artists or albums',
               border: OutlineInputBorder(),
             ),

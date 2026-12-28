@@ -235,6 +235,7 @@ class TrackList extends StatelessWidget {
     super.key,
     required this.tracks,
     this.queue,
+    this.from,
     this.header,
     this.removeLabel = '',
     this.onRemove,
@@ -248,6 +249,9 @@ class TrackList extends StatelessWidget {
 
   /// What to play from, if [tracks] is only a part of it.
   final List<Track>? queue;
+
+  /// What the player says it plays from.
+  final String? from;
 
   /// Scrolls with the songs.
   final Widget? header;
@@ -280,8 +284,11 @@ class TrackList extends StatelessWidget {
           return TrackTile(
             track: track,
             selected: track.id == current?.id,
-            onTap: () =>
-                app.player.playTracks(queue, index: queue.indexOf(track)),
+            onTap: () => app.player.playTracks(
+              queue,
+              index: queue.indexOf(track),
+              from: from,
+            ),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -360,6 +367,17 @@ class TrackList extends StatelessWidget {
   }
 }
 
+Future<void> shareTrack(BuildContext context, Track track) async {
+  final link = AppScope.of(context).covers.release(track)?.link;
+  final messenger = ScaffoldMessenger.of(context);
+  await Clipboard.setData(
+    ClipboardData(text: ['${track.title} – ${track.artist}', ?link].join('\n')),
+  );
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(const SnackBar(content: Text('Copied, ready to paste')));
+}
+
 /// The ⋮ menu of a song.
 class TrackMenu extends StatelessWidget {
   const TrackMenu(this.track, {super.key});
@@ -422,17 +440,7 @@ class TrackMenu extends StatelessWidget {
             'Add to playlist',
             () => addToPlaylist(context, () => [track]),
           ),
-          item(Icons.share, 'Share', () async {
-            await Clipboard.setData(
-              ClipboardData(
-                text: [
-                  '${track.title} – ${track.artist}',
-                  ?app.covers.release(track)?.link,
-                ].join('\n'),
-              ),
-            );
-            say('Copied, ready to paste');
-          }),
+          item(Icons.share, 'Share', () => shareTrack(context, track)),
           item(
             blocked ? Icons.thumb_up_outlined : Icons.thumb_down_outlined,
             blocked ? 'Recommend again' : "Don't recommend",
@@ -540,9 +548,10 @@ class OfflineMark extends StatelessWidget {
 /// Shuffles the queue itself: the audio engine ignores just_audio's shuffle order
 /// and would report the wrong current track.
 class ShuffleButton extends StatelessWidget {
-  const ShuffleButton(this.tracks, {super.key});
+  const ShuffleButton(this.tracks, {super.key, this.from});
 
   final List<Track> tracks;
+  final String? from;
 
   @override
   Widget build(BuildContext context) => IconButton(
@@ -550,7 +559,9 @@ class ShuffleButton extends StatelessWidget {
     icon: const Icon(Icons.shuffle),
     onPressed: tracks.isEmpty
         ? null
-        : () => AppScope.of(context).player.playTracks([...tracks]..shuffle()),
+        : () =>
+              AppScope.of(context).player
+                  .playTracks([...tracks]..shuffle(), from: from),
   );
 }
 
