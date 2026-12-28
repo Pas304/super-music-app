@@ -21,6 +21,7 @@ dependencies:
   just_audio_platform_interface: ^4.6.0
   just_audio_web: 0.4.16 # lib/audio/web_player.dart builds on its insides.
   material_ui: ^1.1.0
+  media_kit: ^1.2.6
   media_kit_libs_ios_audio: ^1.1.4
   media_kit_libs_windows_audio: ^1.0.9
   path: ^1.9.1

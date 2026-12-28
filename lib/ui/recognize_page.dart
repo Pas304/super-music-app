@@ -461,13 +461,16 @@ class _RecognizePageState extends State<RecognizePage> {
       height: 96,
       child: switch (_microphone) {
         final microphone? => Center(child: _Spectrum(microphone)),
-        _ when kIsWeb && _status == null => Center(
-          child: OutlinedButton.icon(
-            icon: const Icon(Icons.video_library_outlined),
-            label: const Text('Identify from Video / Audio'),
-            onPressed: _pick,
+        _
+            when _status == null &&
+                (kIsWeb || defaultTargetPlatform == TargetPlatform.windows) =>
+          Center(
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.video_library_outlined),
+              label: const Text('Identify from Video / Audio'),
+              onPressed: _pick,
+            ),
           ),
-        ),
         _ => null,
       },
     ),
