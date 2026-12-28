@@ -19,12 +19,34 @@ class LazyAudioSource extends StreamAudioSource {
   File? _file;
   SegmentedAudio? _pieces;
 
+  /// Lists of pieces that were opened ahead. The pieces last two hours, longer
+  /// than the address of their list.
+  static final _opened = <Uri, SegmentedAudio>{};
+
+  /// Opens the list of pieces at [uri] ahead; false if it is a single file.
+  static Future<bool> open(Uri uri) async {
+    final client = http.Client();
+    final response = await client
+        .send(http.Request('GET', uri)..headers['User-Agent'] = userAgent)
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200 ||
+        !(response.headers['content-type'] ?? '').contains('mpegurl')) {
+      client.close();
+      return false;
+    }
+    final list = await response.stream.bytesToString();
+    if (_opened.length >= 100) _opened.remove(_opened.keys.first);
+    _opened[uri] = await SegmentedAudio.open(client, uri, list);
+    return true;
+  }
+
   @override
   Future<StreamAudioResponse> request([int? start, int? end]) async {
     try {
       return await _open(start, end);
     } catch (_) {
       // The link may have expired or the server hiccuped: look it up once more.
+      _opened.remove(_uri);
       _uri = _file = _pieces = null;
       await Future<void>.delayed(const Duration(seconds: 1));
       return _open(start, end);
@@ -48,8 +70,10 @@ class LazyAudioSource extends StreamAudioSource {
         stream: file.openRead(start, end),
       );
     }
+    _uri ??= await _resolve();
+    _pieces ??= _opened[_uri];
     if (_pieces case final pieces?) return _segmented(pieces, start, end);
-    final request = http.Request('GET', _uri ??= await _resolve())
+    final request = http.Request('GET', _uri!)
       ..headers['User-Agent'] = userAgent;
     if (start != null) {
       // just_audio's end is exclusive, HTTP's is inclusive.

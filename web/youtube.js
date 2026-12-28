@@ -29,7 +29,11 @@ window.showYouTube = (host, videoId, onEnd, onPlaying) => {
     },
   });
   if (window.YT?.Player) return show();
+  prepareYouTube();
   window.onYouTubeIframeAPIReady = show;
+};
+/** Loads YouTube's script ahead, as a song will need it. */
+window.prepareYouTube = () => {
   if (document.getElementById('youtube-api')) return;
   const script = document.createElement('script');
   script.id = 'youtube-api';

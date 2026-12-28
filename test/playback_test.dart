@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
-import 'package:audio_service/audio_service.dart' show MediaAction;
+import 'package:audio_service/audio_service.dart'
+    show AudioProcessingState, MediaAction;
+import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -46,7 +49,31 @@ class FakeEngine extends AudioPlayerPlatform {
     return ConcatenatingMoveResponse();
   }
 
+  @override
+  Future<ConcatenatingRemoveRangeResponse> concatenatingRemoveRange(
+    ConcatenatingRemoveRangeRequest request,
+  ) async {
+    _songs.removeRange(request.startIndex, request.endIndex);
+    return ConcatenatingRemoveRangeResponse();
+  }
+
   var _songs = <AudioSourceMessage>[];
+
+  /// The song breaks off, as when its address has expired.
+  void fail() => _events.add(
+    PlaybackEventMessage(
+      processingState: ProcessingStateMessage.idle,
+      updateTime: DateTime.now(),
+      updatePosition: Duration.zero,
+      bufferedPosition: Duration.zero,
+      duration: null,
+      icyMetadata: null,
+      currentIndex: 0,
+      androidAudioSessionId: null,
+      errorCode: 4,
+      errorMessage: 'gone',
+    ),
+  );
 
   Duration _report(int index) {
     final (source, end) = switch (_songs[index]) {
@@ -64,6 +91,9 @@ class FakeEngine extends AudioPlayerPlatform {
     );
     final length = end != null && end < full ? end : full;
     log.add('load $name');
+    if (name == 'ready-dead') {
+      throw PlatformException(code: '4', message: 'expired');
+    }
     _events.add(
       PlaybackEventMessage(
         processingState: ProcessingStateMessage.ready,
@@ -119,10 +149,11 @@ class FakeEngine extends AudioPlayerPlatform {
 
 class FakePlatform extends JustAudioPlatform {
   final log = <String>[];
+  late FakeEngine engine;
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async =>
-      FakeEngine(request.id, log);
+      engine = FakeEngine(request.id, log);
   @override
   Future<DisposePlayerResponse> disposePlayer(
     DisposePlayerRequest request,
@@ -148,6 +179,32 @@ class SlowProvider implements MusicProvider {
   @override
   Future<Uri> resolve(Track track) async {
     await (lookups[track.uri] ??= Completer()).future;
+    return Uri.parse('https://example.com/${track.uri}');
+  }
+}
+
+/// Notes how it is asked for addresses.
+class CountingProvider extends SlowProvider implements PreparingProvider {
+  CountingProvider() : super('soundcloud');
+
+  final prepared = <String>[], resolved = <String>[];
+  int _now = 0, most = 0;
+
+  @override
+  Future<(Uri, Duration)> prepare(Track track) async {
+    prepared.add(track.uri);
+    most = max(most, ++_now);
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+    _now--;
+    return (
+      Uri.parse('https://example.com/ready-${track.uri}'),
+      const Duration(minutes: 25),
+    );
+  }
+
+  @override
+  Future<Uri> resolve(Track track) async {
+    resolved.add(track.uri);
     return Uri.parse('https://example.com/${track.uri}');
   }
 }
@@ -454,8 +511,8 @@ void main() {
       await app.playTracks(queue, index: 0);
       await settle();
       expect(app.track?.title, 'a');
-      // While the song before it plays, and again at its turn.
-      youTube.lookups['b']!.completeError('down');
+      // While the song before it plays; the second time it is known.
+      youTube.lookups['b']?.completeError('down');
       await settle();
       await app.player.seek(Duration.zero, index: 1);
       await settle();
@@ -479,4 +536,152 @@ void main() {
     expect(app.video.value, isNull);
     expect(app.track?.title, 'c');
   });
+
+  group('songs prepared ahead', () {
+    test('start without another look-up, also after a restart', () async {
+      final db = await MusicDatabase.open(
+        databaseFactoryFfiNoIsolate,
+        inMemoryDatabasePath,
+      );
+      Future<(CountingProvider, PlayerHandler)> launch() async {
+        final online = CountingProvider();
+        final player = PlayerHandler(
+          ProviderRegistry()..register(online),
+          db,
+          cacheDir: '',
+          artUri: (_) => null,
+          browser: true,
+        );
+        await player.streams.load();
+        return (online, player);
+      }
+
+      final songs = [
+        for (var i = 0; i < 20; i++) song('$i', source: 'soundcloud'),
+      ];
+      var (online, player) = await launch();
+      player.prepareSongs(songs);
+      await settle();
+      expect(online.prepared, [for (var i = 0; i < 15; i++) '$i']);
+      expect(online.most, 3);
+
+      await player.playTracks([songs[4]]);
+      expect(loaded().last, 'load ready-4');
+      expect(online.resolved, isEmpty);
+      player.prepareSongs(songs);
+      await settle();
+      expect(online.prepared, hasLength(15));
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+
+      (online, player) = await launch();
+      await player.playTracks([songs[7]]);
+      expect(loaded().last, 'load ready-7');
+      expect(online.resolved, isEmpty);
+
+      // Until its address is outdated.
+      final found = player.streams[songs[7].id]!;
+      player.streams[songs[7].id] = (
+        track: found.track,
+        uri: found.uri,
+        until: DateTime.now(),
+      );
+      await player.playTracks([songs[7]]);
+      expect(loaded().last, 'load 7');
+    });
+
+    test('an address that is no good any more is looked up again', () async {
+      final online = CountingProvider();
+      final player = await inBrowser(online);
+      final dead = song('dead', source: 'soundcloud');
+      player.prepareSongs([dead]);
+      await settle();
+      await player.playTracks([dead]);
+      expect(loaded(), ['load ready-dead', 'load dead']);
+      expect(player.player.playing, isTrue);
+
+      // The same if it breaks off later, once. The lock screen keeps the song.
+      final states = <AudioProcessingState>[];
+      player.playbackState.skip(1).listen((s) => states.add(s.processingState));
+      platform.engine.fail();
+      await settle();
+      final loads = loaded().length;
+      expect(loads, greaterThan(2));
+      expect(loaded().last, 'load dead');
+      expect(player.player.playing, isTrue);
+      expect(player.track?.title, 'dead');
+      expect(states, isNot(contains(AudioProcessingState.idle)));
+      platform.engine.fail();
+      await settle();
+      expect(loaded(), hasLength(loads));
+    });
+
+    test('a song that only YouTube has shows its video at once', () async {
+      final youTube = SlowProvider('invidious_piped');
+      final player = await inBrowser(youTube);
+      var searches = 0;
+      player.findElsewhere = (_) async {
+        searches++;
+        return null;
+      };
+      final rare = song('rare', source: 'invidious_piped');
+      player.prepareSongs([rare]);
+      await settle();
+      youTube.lookups['rare']!.completeError(const ProviderException('no'));
+      await settle();
+      expect(searches, 1);
+      youTube.lookups.remove('rare'); // Another look-up would never end.
+      await player.playTracks([rare]);
+      expect(player.video.value?.title, 'rare');
+      expect(searches, 1);
+    });
+
+    test('a replacement found ahead is what plays', () async {
+      final youTube = SlowProvider('invidious_piped');
+      final player = await inBrowser(youTube);
+      player.findElsewhere = (_) async => song('other');
+      provider.lookups['other'] = Completer()..complete();
+      final gone = song('gone', source: 'invidious_piped');
+      player.prepareSongs([gone]);
+      await settle();
+      youTube.lookups['gone']!.completeError(const ProviderException('no'));
+      await settle();
+      youTube.lookups.remove('gone');
+      await player.playTracks([gone]);
+      expect(player.track?.title, 'other');
+      expect(player.player.playing, isTrue);
+
+      // Nor is it searched for again once its address is outdated.
+      final found = player.streams[gone.id]!;
+      player.streams[gone.id] = (
+        track: found.track,
+        uri: found.uri,
+        until: DateTime.now(),
+      );
+      player.findElsewhere = (_) => fail('searched again');
+      await player.playTracks([gone]);
+      expect(player.track?.title, 'other');
+      expect(youTube.lookups, isEmpty);
+    });
+  });
+
+  test(
+    'the lock screen follows when the engine goes to the next song',
+    () async {
+      for (final name in ['a', 'b']) {
+        provider.lookups[name] = Completer()..complete();
+      }
+      await player.playTracks([song('a'), song('b')], index: 0);
+      await settle();
+      expect(player.mediaItem.value?.title, 'a');
+      // As the engine reports it when a song ends.
+      await player.player.seek(Duration.zero, index: 1);
+      await settle();
+      expect(player.mediaItem.value?.title, 'b');
+      expect(player.mediaItem.value?.duration, const Duration(minutes: 3));
+      final state = player.playbackState.value;
+      expect(state.playing, isTrue);
+      expect(state.queueIndex, 1);
+      expect(state.updatePosition, lessThan(const Duration(seconds: 1)));
+    },
+  );
 }

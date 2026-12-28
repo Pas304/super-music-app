@@ -1,5 +1,7 @@
 void fixWebPlayer() {}
 
+bool playsHls() => false;
+
 bool isInstalled() => true;
 
 bool isSilenced() => false;

@@ -57,7 +57,7 @@ Future<void> main() async {
   if (kIsWeb) {
     // Browsers have no music folder.
     providers
-      ..register(SoundCloudProvider())
+      ..register(SoundCloudProvider(playsHls: playsHls()))
       ..register(AudiusProvider())
       ..register(InvidiousPipedProvider());
   } else {
@@ -102,6 +102,7 @@ Future<void> main() async {
   await controller.load();
   if (kIsWeb) await controller.restoreSession();
   runApp(MusicApp(controller: controller));
+  player.prepareSongs(controller.recent);
   // A phone keeps the app open for days, so launching is not enough.
   AppLifecycleListener(
     onResume: () {
@@ -109,6 +110,7 @@ Future<void> main() async {
       controller.cloud.sync();
     },
     onHide: () {
+      player.lookAhead();
       controller.cloud.flush();
       if (kIsWeb) unawaited(controller.saveSession());
     },

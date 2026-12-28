@@ -7,6 +7,7 @@ import 'music_provider.dart';
 class AudiusProvider
     implements
         MusicProvider,
+        PreparingProvider,
         DiscoveryProvider,
         CollectionProvider,
         RadioProvider,
@@ -59,6 +60,16 @@ class AudiusProvider
 
   @override
   Future<Uri> resolve(Track track) async => _uri('tracks/${track.uri}/stream');
+
+  /// The file that [resolve] redirects to. It is signed for two days.
+  @override
+  Future<(Uri, Duration)> prepare(Track track) async {
+    final json = await getJson(
+      _client,
+      _uri('tracks/${track.uri}/stream', {'no_redirect': 'true'}),
+    ) as Map;
+    return (Uri.parse(json['data'] as String), const Duration(hours: 12));
+  }
 
   @override
   Future<List<Collection>> searchCollections(String query) async {

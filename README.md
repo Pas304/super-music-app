@@ -189,6 +189,10 @@ A browser allows less than the apps do:
   own player and the playlist goes on after it. It has to stay visible and may show ads. On a locked phone, where videos
   do not play, the song is skipped.
 - There are no own files, offline songs, equalizer or Spotify links. YouTube Music and Apple Music links and playlist files do work.
+- The first 15 songs of an open list are looked up ahead, so that a tap does not wait for a search. What was found is
+  kept in the browser. The next song loads while the current one plays, in a second player, because an iPhone in the
+  pocket lets a website fetch nothing between two songs (`web/decks.js`). In Safari, SoundCloud's songs come straight
+  from its servers and only the list of their pieces through `api/proxy.js`.
 - The lock screen shows the song, its cover and position. An iPhone has room for previous and next or for 10 seconds back
   and forward, not both; the app asks for the first pair. Which app opens when you tap the card is up to iOS, so open the
   app from its Home Screen icon. If iOS closes it, the song and position are still there and Play goes on.

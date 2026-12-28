@@ -22,6 +22,7 @@ Future<void>? _environment;
 /// Changes when the video is stopped, also while its page still opens.
 int _turn = 0;
 
+void prepareYouTube() {}
 void playYouTube() => _player?.executeScript('playYouTube()').ignore();
 void pauseYouTube() => _player?.executeScript('pauseYouTube()').ignore();
 void stopYouTube() {

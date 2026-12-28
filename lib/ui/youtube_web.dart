@@ -33,6 +33,9 @@ class YouTubeView extends StatelessWidget {
   );
 }
 
+@JS('prepareYouTube')
+external void prepareYouTube();
+
 @JS('playYouTube')
 external void playYouTube();
 

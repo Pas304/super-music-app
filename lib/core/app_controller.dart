@@ -41,6 +41,7 @@ class AppController extends ChangeNotifier {
        theme = builtInThemes.first {
     cloud = CloudSync(db, onApplied: _reloadShared, client: syncClient);
     player.findElsewhere = findElsewhere;
+    player.findAhead = (track) => findElsewhere(track, keep: false);
     player.cached.listen((track) {
       refreshLibrary();
       // Saves the lyrics too, so an offline song has them.
@@ -159,6 +160,7 @@ class AppController extends ChangeNotifier {
         source.config = await db.setting('config_${provider.id}') ?? '';
       }
     }
+    await player.streams.load();
     await covers.load();
     if (await db.setting('followed_artists') case final String saved) {
       followedArtists.addAll((jsonDecode(saved) as Map).cast());
@@ -539,6 +541,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> setDataSaver(bool on) async {
     _applyDataSaver(on);
+    player.streams.clear();
     notifyListeners();
     await db.saveSetting('data_saver', '$on');
   }
@@ -552,7 +555,7 @@ class AppController extends ChangeNotifier {
 
   /// Looks for [track] on the other sources. What turns up takes its place in
   /// the library and on the user's other devices.
-  Future<Track?> findElsewhere(Track track) async {
+  Future<Track?> findElsewhere(Track track, {bool keep = true}) async {
     if (track.providerId == 'local') return null;
     final sources = ProviderRegistry();
     providers.enabled
@@ -581,6 +584,7 @@ class AppController extends ChangeNotifier {
       retryDelay: Duration.zero,
     )).single;
     if (match == null || match.id == track.id) return null;
+    if (!keep) return match;
     // Good enough for now, but the library keeps the official one.
     if (track.providerId == youTube && !match.official) return match;
     if (await db.replaceTrack(track.id, match)) {
@@ -912,6 +916,7 @@ class AppController extends ChangeNotifier {
   /// Throws a [FormatException] if the source rejects [value].
   Future<void> configureSource(MusicProvider source, String value) async {
     (source as ConfigurableProvider).config = value;
+    player.streams.clear();
     sourcesVersion++;
     notifyListeners();
     await db.saveSetting('config_${source.id}', value);

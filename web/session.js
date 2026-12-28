@@ -1,5 +1,5 @@
 // What the app and the system tell each other: the card on the lock screen, and
-// links that were shared with the app. Loaded after `audios` in index.html.
+// links that were shared with the app. Loaded after `audios` in decks.js.
 
 // The audio_service plugin names one picture and calls it 512x512. This makes
 // that true, and lets the system pick a size.

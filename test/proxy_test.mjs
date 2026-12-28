@@ -55,6 +55,20 @@ test('joins the pieces of a song and answers byte ranges', async (t) => {
   for (const path of ['me', 'tracks/1/../../me', 'https://example.com/']) {
     assert.equal((await ask(`path=${encodeURIComponent(path)}`)).status, 400);
   }
+  // The list can be kept, so it has to name its pieces in full.
+  for (const path of ['/stream/1.m3u8', '/api/proxy?hls=1']) {
+    const list = await fetch(`http://127.0.0.1:${server.address().port}${path}`);
+    assert.equal(list.headers.get('content-type'), 'application/vnd.apple.mpegurl');
+    assert.match(list.headers.get('cache-control'), /s-maxage=1800/);
+    assert.equal(
+      await list.text(),
+      '#EXTM3U\n#EXT-X-MAP:URI="https://cdn.test/p0"\n#EXTINF:1,\nhttps://cdn.test/p1\n#EXTINF:1,\nhttps://cdn.test/p2\n',
+    );
+  }
+  const gone = await ask('hls=2');
+  assert.equal(gone.status, 404);
+  assert.equal(gone.headers.get('cache-control'), null);
+
   const location = async (agent) =>
     (await ask('stream=1', { 'User-Agent': agent })).headers.get('location');
   assert.equal(await location('AppleWebKit/605 Version/18 Safari/604'), 'https://cdn.test/list');

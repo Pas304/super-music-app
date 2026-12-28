@@ -13,8 +13,17 @@ import 'music_provider.dart';
 /// It refuses requests from browsers, so the web version goes through
 /// `api/proxy.js` on its own server.
 class SoundCloudProvider
-    implements MusicProvider, RadioProvider, LookupProvider, BandwidthProvider {
-  SoundCloudProvider({http.Client? client}) : _client = client ?? http.Client();
+    implements
+        MusicProvider,
+        PreparingProvider,
+        RadioProvider,
+        LookupProvider,
+        BandwidthProvider {
+  SoundCloudProvider({http.Client? client, this.playsHls = false})
+    : _client = client ?? http.Client();
+
+  /// Whether this browser plays lists of pieces. The others get a joined file.
+  bool playsHls;
 
   final http.Client _client;
   Future<String>? _clientId;
@@ -49,7 +58,11 @@ class SoundCloudProvider
   @override
   Future<Uri> resolve(Track track) async {
     if (kIsWeb) {
-      return relay({'stream': track.uri, if (dataSaver) 'light': '1'});
+      return playsHls
+          ? Uri.base.resolve(
+              '/stream/${track.uri}.m3u8${dataSaver ? '?light=1' : ''}',
+            )
+          : relay({'stream': track.uri, if (dataSaver) 'light': '1'});
     }
     final json = await _get('tracks/${track.uri}');
     final streams = _streams(json);
@@ -70,6 +83,22 @@ class SoundCloudProvider
       {'track_authorization': '${json['track_authorization']}'},
     );
     return Uri.parse(link['url'] as String);
+  }
+
+  @override
+  Future<(Uri, Duration)> prepare(Track track) async {
+    final uri = await resolve(track);
+    // SoundCloud's own links expire after five minutes.
+    if (!kIsWeb) return (uri, const Duration(minutes: 4));
+    // The relay keeps what it finds for half an hour.
+    final answer = await (playsHls ? _client.get(uri) : _client.head(uri));
+    if (answer.statusCode != 200) {
+      throw ProviderException(
+        'SoundCloud returned ${answer.statusCode}',
+        statusCode: answer.statusCode,
+      );
+    }
+    return (uri, const Duration(minutes: 25));
   }
 
   List<Track> _tracks(Map<String, dynamic> json) => [

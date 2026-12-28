@@ -18,6 +18,7 @@ class InvidiousPipedProvider
         MusicProvider,
         CollectionProvider,
         ConfigurableProvider,
+        PreparingProvider,
         RadioProvider,
         LookupProvider,
         BandwidthProvider {
@@ -211,6 +212,20 @@ class InvidiousPipedProvider
       if (_streamer == null) _streamsFailedAt = DateTime.now();
       rethrow;
     }
+  }
+
+  @override
+  Future<(Uri, Duration)> prepare(Track track) async {
+    final uri = await resolve(track);
+    final end = int.tryParse(uri.queryParameters['expire'] ?? '');
+    return (
+      uri,
+      end == null
+          ? const Duration(hours: 1)
+          : DateTime.fromMillisecondsSinceEpoch(end * 1000)
+                    .difference(DateTime.now()) -
+                const Duration(minutes: 30),
+    );
   }
 
   Future<Uri> _resolve(Track track) async {

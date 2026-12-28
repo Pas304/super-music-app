@@ -5,7 +5,7 @@
     "node": ">=22.2"
   },
   "scripts": {
-    "test": "node --test test/proxy_test.mjs test/recognize_test.mjs"
+    "test": "node --test test/decks_test.mjs test/proxy_test.mjs test/recognize_test.mjs"
   },
   "dependencies": {
     "audio-decode": "3.12.0"

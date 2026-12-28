@@ -6,6 +6,10 @@
   "outputDirectory": "build/web",
   "rewrites": [
     {
+      "source": "/stream/:id(\\d+).m3u8",
+      "destination": "/api/proxy?hls=:id"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

@@ -24,6 +24,12 @@ abstract interface class MusicProvider {
   Future<Uri> resolve(Track track);
 }
 
+/// Can do some of the work of [MusicProvider.resolve] before a song is picked.
+abstract interface class PreparingProvider {
+  /// The address of [track], and how long it can be used.
+  Future<(Uri, Duration)> prepare(Track track);
+}
+
 /// Has something to show on Home before the user searches.
 abstract interface class DiscoveryProvider {
   Future<List<Track>> discover();

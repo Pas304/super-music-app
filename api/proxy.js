@@ -1,6 +1,7 @@
 // Lets the web version reach services that refuse requests from browsers.
 //   /api/proxy?path=search/tracks&q=…   the few API calls that the app makes
 //   /api/proxy?stream=<track id>        the audio, with byte ranges
+//   /stream/<track id>.m3u8             the same as a list of pieces, for players that take one
 //   /api/proxy?music=<query>            songs on YouTube Music
 //   /api/proxy?youtube=<playlist id>    a public YouTube playlist; &more=<token> for its next page
 //   /api/proxy?apple=us/album/<id>      a public Apple Music playlist or album
@@ -96,6 +97,22 @@ async function findStream(id, light) {
     track_authorization: track.track_authorization,
   });
   return { url, hls: best.format.protocol === 'hls', type: best.format.mime_type.split(';')[0] };
+}
+
+/** The list of a song's pieces. It can be kept: they last two hours, SoundCloud's address for it five minutes. */
+async function sendPlaylist(res, id, light) {
+  const { url, hls } = await findStream(id, light);
+  if (!hls) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.writeHead(302, { Location: url }).end();
+  }
+  const absolute = (address) => new URL(address, url).href;
+  const list = (await (await get(url)).text())
+    .replace(/URI="([^"]+)"/g, (_, address) => `URI="${absolute(address)}"`)
+    .replace(/^[^#\s].*$/gm, (address) => absolute(address.trim()));
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+  res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=1800');
+  res.end(list);
 }
 
 /** The pieces of an HLS stream with their sizes: together they are one file. */
@@ -253,11 +270,13 @@ module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Headers', 'Range');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   if (req.method === 'OPTIONS') return res.writeHead(204).end();
-  const query = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams);
-  const { path, stream: id, light, music, artists, about, youtube, more, apple, deezer, lyrics, ...rest } = query;
+  const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+  const query = Object.fromEntries(searchParams);
+  const { path, stream: id, hls = /^\/stream\/(\d+)\.m3u8$/.exec(pathname)?.[1], light, music, artists, about, youtube, more, apple, deezer, lyrics, ...rest } = query;
   try {
     if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'only GET is allowed');
     if (/^\d+$/.test(id ?? '')) return await stream(req, res, id, light === '1');
+    if (/^\d+$/.test(hls ?? '')) return await sendPlaylist(res, hls, light === '1');
     let answer;
     let keep = 86400;
     if (music) answer = await askMusic('search', { query: music, params: SONGS });

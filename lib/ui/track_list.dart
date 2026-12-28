@@ -230,7 +230,7 @@ class ArtistLine extends StatelessWidget {
 }
 
 /// A playable list; tapping a track queues the whole list from there.
-class TrackList extends StatelessWidget {
+class TrackList extends StatefulWidget {
   const TrackList({
     super.key,
     required this.tracks,
@@ -271,7 +271,54 @@ class TrackList extends StatelessWidget {
   final bool sliver;
 
   @override
+  State<TrackList> createState() => _TrackListState();
+}
+
+class _TrackListState extends State<TrackList> {
+  Timer? _prepare;
+
+  /// Not at once: results change while the user types.
+  void _prepareSongs() {
+    _prepare?.cancel();
+    _prepare = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) AppScope.of(context).player.prepareSongs(widget.tracks);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _prepareSongs();
+  }
+
+  @override
+  void didUpdateWidget(TrackList old) {
+    super.didUpdateWidget(old);
+    if (widget.tracks.firstOrNull?.id != old.tracks.firstOrNull?.id ||
+        widget.tracks.length != old.tracks.length) {
+      _prepareSongs();
+    }
+  }
+
+  @override
+  void dispose() {
+    _prepare?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final TrackList(
+      :tracks,
+      :from,
+      :header,
+      :removeLabel,
+      :onRemove,
+      :onReorder,
+      :canDrag,
+      :shrinkWrap,
+      :sliver,
+    ) = widget;
     final app = AppScope.of(context);
     final above = header == null ? 0 : 1;
     final wide = MediaQuery.sizeOf(context).width >= AppShell.desktopWidth;
@@ -280,7 +327,7 @@ class TrackList extends StatelessWidget {
         Widget? row(BuildContext context, int i) {
           if (i < above) return header;
           final track = tracks[i - above];
-          final queue = this.queue ?? tracks;
+          final queue = widget.queue ?? tracks;
           return TrackTile(
             track: track,
             selected: track.id == current?.id,

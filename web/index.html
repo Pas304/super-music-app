@@ -18,28 +18,9 @@
   <link rel="manifest" href="manifest.json">
   <!-- Dark while the app loads, instead of a white flash. -->
   <style>html, body { background: #0D0F12; }</style>
-  <!-- An iPhone only lets a player start by itself, as for the next song on the
-       lock screen, once a touch has reached it. The app makes its one player at
-       startup; loading it empty on the first touch is enough.
-       After an error it makes another one. Only one of them, or a YouTube video,
-       may sound at a time, so whichever starts silences the rest. -->
-  <script>
-    const audios = new Set();
-    const silence = (except) => audios.forEach((a) => a === except || a.pause());
-    const create = document.createElement;
-    document.createElement = function (tag) {
-      const element = create.apply(this, arguments);
-      if (tag === 'audio') {
-        audios.add(element);
-        element.addEventListener('play', () => {
-          silence(element);
-          stopYouTube();
-        });
-        addEventListener('touchend', () => element.src || element.load(), { once: true });
-      }
-      return element;
-    };
-  </script>
+  <!-- Where most of the music comes from. -->
+  <link rel="preconnect" href="https://playback.media-streaming.soundcloud.cloud">
+  <script src="decks.js"></script>
   <script src="session.js"></script>
   <script src="youtube.js"></script>
   <script src="microphone.js"></script>
