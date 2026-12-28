@@ -328,17 +328,19 @@ class MusicDatabase {
 
   /// What devices share, with the rows behind it by the same keys.
   Future<_Shared> _syncData(Transaction txn) async {
-    Future<Set<String>> strings(String key) async {
+    Future<String?> setting(String key) async {
       final rows = await txn.query(
         'settings',
         where: 'key = ?',
         whereArgs: [key],
       );
-      return {
-        if (rows.isNotEmpty)
-          ...(jsonDecode(rows.first['value'] as String) as List).cast<String>(),
-      };
+      return rows.firstOrNull?['value'] as String?;
     }
+
+    Future<Set<String>> strings(String key) async => {
+      if (await setting(key) case final String saved)
+        ...(jsonDecode(saved) as List).cast<String>(),
+    };
 
     Future<(Songs, Map<String, Track>)> marked(String column) async {
       final songs = <String, Map<String, Object?>>{};
@@ -410,6 +412,7 @@ class MusicDatabase {
         playlists: playlists,
         liked: liked,
         played: played,
+        found: SyncData.foundSongs(await setting('found_songs')),
         blockedSongs: await strings('blocked_songs'),
         blockedArtists: await strings('blocked_artists'),
       ),
@@ -533,6 +536,14 @@ class MusicDatabase {
       batch.insert('settings', {
         'key': key,
         'value': jsonEncode(now.toList()),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    final found = jsonEncode(merged.found.values.toList());
+    if (found != jsonEncode(local.found.values.toList())) {
+      changed = true;
+      batch.insert('settings', {
+        'key': 'found_songs',
+        'value': found,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);

@@ -434,10 +434,12 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
 
       await tester.runAsync(
-        () => controller.db.saveSetting(
-          'found_songs',
-          '[{"title":"Heard","artist":"Someone","ms":null,"art":null}]',
-        ),
+        () => controller.addFound((
+          title: 'Heard',
+          artist: 'Someone',
+          duration: null,
+          art: null,
+        )),
       );
       openRecognizer(tester.element(find.text('My Wave')));
       await tester.pump(const Duration(seconds: 1));

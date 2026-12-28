@@ -69,10 +69,18 @@ It loads only the next song ahead and never fetches a song twice; a song you pic
 
 ## Identify a song
 
-The soundwave button in the search field, or **What song is this?** on Home, records 8 seconds with the microphone and
-sends them to [AudD](https://audd.io), which names the song. The app uses AudD's public test token, which allows about 10
-recognitions a day; put your own in `lib/providers/recognizer.dart` for more. Without a microphone, type some of the
-lyrics instead. Humming is not recognized. "Recently found" is kept on that device only.
+The soundwave button in the search field, or **What song is this?** on Home, listens for up to 14 seconds. It sends the
+recording to `api/recognize.js` after 4, 8 and 12 seconds and stops at the first match. That function reads WebM, MP4
+and WAV, makes a fingerprint of the sound and asks Shazam. The last time it asks [AudD](https://audd.io) too.
+
+- Shazam's address is not a public service. It refuses many requests in a short time, and may stop working one day.
+- AudD's public test token allows about 10 songs a day. Set `AUDD_TOKEN` in Vercel to your own for more.
+- Chrome and Edge also turn what they hear into text with their maker's service. If the sound matches nothing, the app
+  shows songs with those words. Safari and the Windows app cannot do this; type some of the lyrics instead.
+- The Windows app and the iPhone app use the function on the web version's server. Its address is in
+  `lib/providers/recognizer.dart`.
+
+"Recently found" is part of cloud sync.
 
 ## Import a playlist
 
@@ -93,7 +101,7 @@ all of them again, or **Find them** to search for a match by hand.
 ## Cloud sync
 
 Settings, **Sign in or create account**: use the same email and password on each device. Playlists, liked songs, the
-last 200 plays, "Don't recommend" and where each song streams from are kept in your row of a Supabase table. The app
+last 200 plays, the last 50 songs you identified, "Don't recommend" and where each song streams from are kept in your row of a Supabase table. The app
 syncs when it opens, a few seconds after a change and when you pull down a page. What you remove on one device goes
 from the others too.
 
@@ -166,8 +174,8 @@ A browser allows less than the apps do:
 - There are no own files, offline songs, equalizer or Spotify links. YouTube Music and Apple Music links and playlist files do work.
 - Safari may delete what a website saved if you do not open it for a week. Sign in, so that your library is in the cloud.
 
-To try it here: `flutter run -d chrome` (without SoundCloud, which needs `vercel dev`). The proxy's test is
-`node --test test/proxy_test.mjs`. After an update of `sqflite_common_ffi_web`, run
+To try it here: `flutter run -d chrome` (without SoundCloud, which needs `vercel dev`). The tests of `api/` are
+`npm ci && npm test`. After an update of `sqflite_common_ffi_web`, run
 `dart run sqflite_common_ffi_web:setup --force` to renew the two database files in `web/`. Use the same Flutter version in
 `vercel-build.sh` and `.github/workflows/ios-build.yml`.
 

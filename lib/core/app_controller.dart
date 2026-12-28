@@ -20,6 +20,7 @@ import '../theme/app_theme.dart';
 import 'cloud_sync.dart';
 import 'database.dart';
 import 'models.dart';
+import 'sync_data.dart';
 import 'radio.dart';
 
 /// App-wide state that widgets rebuild on. Playback position and the like come
@@ -79,6 +80,9 @@ class AppController extends ChangeNotifier {
 
   /// Names in lower case.
   final blockedArtists = <String>{};
+
+  /// Recognized by ear, newest first.
+  Songs foundSongs = const {};
 
   /// Photos by name.
   final followedArtists = <String, String?>{};
@@ -170,9 +174,29 @@ class AppController extends ChangeNotifier {
         blocked.addAll((jsonDecode(saved) as List).cast<String>());
       }
     }
+    foundSongs = SyncData.foundSongs(await db.setting('found_songs'));
     recent = await db.recentTracks();
     playlists = await db.playlists();
     await refreshLibrary();
+  }
+
+  Future<void> addFound(FoundSong song) async {
+    final row = {
+      'title': song.title,
+      'artist': song.artist,
+      'duration_ms': song.duration?.inMilliseconds,
+      'at': DateTime.now().millisecondsSinceEpoch,
+      'art': song.art,
+    };
+    foundSongs = Map.fromEntries(
+      {
+        songId(row): row,
+        ...{...foundSongs}..remove(songId(row)),
+      }.entries.take(foundLength),
+    );
+    notifyListeners();
+    await db.saveSetting('found_songs', jsonEncode(foundSongs.values.toList()));
+    cloud.changed();
   }
 
   Future<void> declineSync() async {

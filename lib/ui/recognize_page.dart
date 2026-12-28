@@ -1,17 +1,17 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
-import 'package:record/record.dart';
 
 import '../core/app_controller.dart';
 import '../core/models.dart';
 import '../providers/music_provider.dart' show ProviderException;
 import '../providers/recognizer.dart';
 import 'import_dialog.dart';
+import 'microphone_native.dart'
+    if (dart.library.js_interop) 'microphone_web.dart';
 import 'search_page.dart' show describeError;
 import 'track_list.dart';
 
@@ -108,64 +108,107 @@ class _RingsPainter extends CustomPainter {
   bool shouldRepaint(_RingsPainter old) => old.color != color;
 }
 
-enum _Step { idle, listening, asking }
+/// How loud each pitch in the room is, as bars that move with it.
+class _Spectrum extends StatefulWidget {
+  const _Spectrum(this.microphone);
 
-/// Listens for a few seconds and names the song that plays nearby.
+  final Microphone microphone;
+
+  @override
+  State<_Spectrum> createState() => _SpectrumState();
+}
+
+class _SpectrumState extends State<_Spectrum>
+    with SingleTickerProviderStateMixin {
+  static const _bars = 24;
+
+  final _levels = ValueNotifier(List.filled(_bars, 0.0));
+  late final _ticker = createTicker((_) {
+    final now = loudness(widget.microphone.latest, _bars);
+    _levels.value = [
+      // Falls slower than it rises, or it would flicker.
+      for (var i = 0; i < _bars; i++) max(now[i], _levels.value[i] * 0.88),
+    ];
+  });
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker.start();
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    _levels.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(
+      size: const Size(240, 48),
+      painter: _BarsPainter(_levels, Theme.of(context).colorScheme.primary),
+    ),
+  );
+}
+
+class _BarsPainter extends CustomPainter {
+  _BarsPainter(this.levels, this.color) : super(repaint: levels);
+
+  final ValueNotifier<List<double>> levels;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gap = size.width / levels.value.length;
+    final paint = Paint()
+      ..color = color
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = gap / 2;
+    for (final (i, level) in levels.value.indexed) {
+      final reach = Offset(0, (size.height - gap) / 2 * level);
+      final middle = Offset((i + 0.5) * gap, size.height / 2);
+      canvas.drawLine(middle - reach, middle + reach, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BarsPainter old) => old.color != color;
+}
+
+/// Listens until it can name the song that plays nearby.
 class RecognizePage extends StatefulWidget {
-  const RecognizePage({super.key});
+  const RecognizePage({super.key, this.open = openMicrophone});
+
+  final Future<Microphone> Function() open;
 
   @override
   State<RecognizePage> createState() => _RecognizePageState();
 }
 
 class _RecognizePageState extends State<RecognizePage> {
-  static const _setting = 'found_songs';
-  static const _listenFor = Duration(seconds: 8);
+  Microphone? _microphone;
 
-  AudioRecorder? _recorder;
-  var _step = _Step.idle;
+  /// What it is doing, or null if it does nothing.
+  String? _status;
 
   /// Goes up when what was started before no longer matters.
   int _run = 0;
   String? _message;
 
-  /// The lyrics field, for when the microphone is of no use.
+  /// The lyrics field, for when the sound is of no use.
   bool _typing = false;
+  final _lyrics = TextEditingController();
   Future<List<Track>>? _byLyrics;
   FoundSong? _song;
   Future<Track?>? _track;
-  List<FoundSong>? _history;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_history == null) unawaited(_loadHistory());
-  }
 
   @override
   void dispose() {
-    unawaited(_recorder?.dispose());
+    _microphone?.stop();
+    _lyrics.dispose();
     super.dispose();
-  }
-
-  Future<void> _loadHistory() async {
-    _history = const [];
-    final saved = await AppScope.of(context).db.setting(_setting);
-    if (saved == null || !mounted) return;
-    setState(() {
-      _history = [
-        for (final row in (jsonDecode(saved) as List).cast<Map>())
-          (
-            title: row['title'] as String,
-            artist: row['artist'] as String,
-            duration: switch (row['ms']) {
-              final int ms => Duration(milliseconds: ms),
-              _ => null,
-            },
-            art: row['art'] as String?,
-          ),
-      ];
-    });
   }
 
   void _show(FoundSong song, {Track? track}) {
@@ -174,60 +217,55 @@ class _RecognizePageState extends State<RecognizePage> {
       _message = null;
       _song = song;
       _track = track == null ? app.playableSong(song) : Future.value(track);
-      _history = [
-        song,
-        for (final old in _history!)
-          if ((old.title, old.artist) != (song.title, song.artist)) old,
-      ].take(50).toList();
     });
-    unawaited(
-      app.db.saveSetting(
-        _setting,
-        jsonEncode([
-          for (final s in _history!)
-            {
-              'title': s.title,
-              'artist': s.artist,
-              'ms': s.duration?.inMilliseconds,
-              'art': s.art,
-            },
-        ]),
-      ),
-    );
+    unawaited(app.addFound(song));
   }
 
   Future<void> _tap() async {
-    if (_step != _Step.idle) {
-      _run++;
-      setState(() => _step = _Step.idle);
-      await _recorder?.stop();
+    final run = ++_run;
+    if (_status != null) {
+      _microphone?.stop();
+      setState(() => _status = _microphone = null);
       return;
     }
-    final run = ++_run;
     bool over() => !mounted || run != _run;
-    final app = AppScope.of(context);
     setState(() {
-      _step = _Step.listening;
+      _status = 'Listening…';
       _message = null;
       _song = null;
+      _byLyrics = null;
     });
     try {
       // It would hear this app rather than the room.
-      await app.player.pause();
-      final sound = await _record(over);
+      unawaited(AppScope.of(context).player.pause());
+      final microphone = await widget.open();
+      // Closed or cancelled while the browser asked.
+      if (over()) return microphone.stop();
+      setState(() => _microphone = microphone);
+      final song = await identify(
+        microphone,
+        cancelled: over,
+        onLookUp: (count) => setState(
+          () => _status = count == 1
+              ? 'Matching acoustic fingerprint…'
+              : 'Expanding search…',
+        ),
+      );
       if (over()) return;
-      if (isSilent(sound)) {
-        throw const ProviderException('it heard nothing, is the sound on?');
-      }
-      setState(() => _step = _Step.asking);
-      final song = await recognize(sound);
-      if (over()) return;
-      if (song == null) {
+      if (song != null) return _show(song);
+      final words = microphone.words.trim();
+      if (words.split(' ').length < 4) {
         throw const ProviderException(
           'no match, try again closer to the music or at another part of it',
         );
       }
-      _show(song);
+      _lyrics.text = words;
+      _searchLyrics(words);
+      setState(() {
+        _typing = true;
+        _message =
+            'No match by sound. These songs may have the words it heard:';
+      });
     } on PlatformException {
       if (over()) return;
       setState(() {
@@ -240,31 +278,8 @@ class _RecognizePageState extends State<RecognizePage> {
       if (over()) return;
       setState(() => _message = 'Not identified: ${describeError(error)}');
     } finally {
-      if (!over()) setState(() => _step = _Step.idle);
+      if (!over()) setState(() => _status = _microphone = null);
     }
-  }
-
-  Future<Uint8List> _record(bool Function() over) async {
-    final recorder = _recorder ??= AudioRecorder();
-    // Browsers ask when the recording starts, and would ask twice.
-    if (!kIsWeb && !await recorder.hasPermission()) {
-      throw PlatformException(code: 'denied');
-    }
-    if (over()) return Uint8List(0);
-    final stream = await recorder.startStream(
-      const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: recordingRate,
-        numChannels: 1,
-      ),
-    );
-    final sound = BytesBuilder();
-    final subscription = stream.listen(sound.add, onError: (_) {});
-    // Closed or cancelled while the browser asked.
-    if (!over()) await Future<void>.delayed(_listenFor);
-    if (!over()) await recorder.stop();
-    unawaited(subscription.cancel());
-    return sound.takeBytes();
   }
 
   void _searchLyrics(String text) {
@@ -281,6 +296,18 @@ class _RecognizePageState extends State<RecognizePage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final found = [
+      for (final row in AppScope.of(context).foundSongs.values)
+        (
+          title: row['title'] as String,
+          artist: row['artist'] as String,
+          duration: switch (row['duration_ms']) {
+            final int ms => Duration(milliseconds: ms),
+            _ => null,
+          },
+          art: row['art'] as String?,
+        ),
+    ];
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -294,50 +321,12 @@ class _RecognizePageState extends State<RecognizePage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
           child: ListView(
+            // From the top again for another song.
+            key: ValueKey(_song),
             padding: listPadding(context, vertical: 16),
             children: [
-              Center(
-                child: _Pulse(
-                  size: 240,
-                  fast: _step != _Step.idle,
-                  child: IconButton.filled(
-                    tooltip: _step == _Step.idle ? 'Tap to identify' : 'Cancel',
-                    iconSize: 64,
-                    padding: const EdgeInsets.all(32),
-                    icon: const Icon(Icons.graphic_eq),
-                    onPressed: _tap,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  switch (_step) {
-                    _Step.idle => 'Tap to identify',
-                    _Step.listening => 'Listening…',
-                    _Step.asking => 'Looking it up…',
-                  },
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              if (_message case final message?)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(message, textAlign: TextAlign.center),
-                ),
-              if (_song case final song?) _result(song),
-              if (_typing)
-                ..._lyricsSearch()
-              else
-                TextButton(
-                  onPressed: () => setState(() => _typing = true),
-                  child: const Text('Type some of the lyrics instead'),
-                ),
-              if (_history?.isNotEmpty ?? false) ...[
+              if (_song case final song?) _result(song) else ..._listener(),
+              if (found.isNotEmpty) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
                   child: Text(
@@ -347,7 +336,7 @@ class _RecognizePageState extends State<RecognizePage> {
                     ),
                   ),
                 ),
-                for (final song in _history!)
+                for (final song in found)
                   ListTile(
                     leading: PlaylistCover(song.art, size: 44),
                     title: Text(
@@ -370,10 +359,55 @@ class _RecognizePageState extends State<RecognizePage> {
     );
   }
 
+  List<Widget> _listener() => [
+    Center(
+      child: _Pulse(
+        size: 240,
+        fast: _status != null,
+        child: IconButton.filled(
+          tooltip: _status == null ? 'Tap to identify' : 'Cancel',
+          iconSize: 64,
+          padding: const EdgeInsets.all(32),
+          icon: const Icon(Icons.graphic_eq),
+          onPressed: _tap,
+        ),
+      ),
+    ),
+    SizedBox(
+      height: 48,
+      child: switch (_microphone) {
+        final microphone? => Center(child: _Spectrum(microphone)),
+        _ => null,
+      },
+    ),
+    Semantics(
+      liveRegion: true,
+      child: Text(
+        _status ?? 'Tap to identify',
+        textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.titleLarge
+            ?.copyWith(fontWeight: FontWeight.bold),
+      ),
+    ),
+    if (_message case final message?)
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(message, textAlign: TextAlign.center),
+      ),
+    if (_typing)
+      ..._lyricsSearch()
+    else
+      TextButton(
+        onPressed: () => setState(() => _typing = true),
+        child: const Text('Type some of the lyrics instead'),
+      ),
+  ];
+
   List<Widget> _lyricsSearch() => [
     Padding(
       padding: const EdgeInsets.all(16),
       child: TextField(
+        controller: _lyrics,
         textInputAction: TextInputAction.search,
         decoration: const InputDecoration(
           prefixIcon: Icon(Icons.lyrics_outlined),
@@ -420,71 +454,63 @@ class _RecognizePageState extends State<RecognizePage> {
 
   Widget _result(FoundSong song) {
     final app = AppScope.of(context);
-    final text = Theme.of(context).textTheme;
-    return Card(
-      margin: const EdgeInsets.all(16),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                PlaylistCover(song.art, size: 96),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        song.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: text.titleLarge?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      ArtistNames(song.artist, wrap: true),
-                    ],
+    final size = MediaQuery.sizeOf(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: Column(
+        children: [
+          PlaylistCover(
+            song.art,
+            size: min(min(size.width, 600) - 48, size.height * 0.45),
+          ),
+          const SizedBox(height: 24),
+          Text(
+            song.title,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.headlineMedium
+                ?.copyWith(fontWeight: FontWeight.bold),
+          ),
+          ArtistNames(song.artist, wrap: true),
+          const SizedBox(height: 24),
+          FutureBuilder(
+            future: _track,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const LinearProgressIndicator();
+              }
+              final track = snapshot.data;
+              if (track == null) {
+                return const Text('None of your sources has this song');
+              }
+              return Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('Play Full Song Now'),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        unawaited(app.player.playTracks([track]));
+                      },
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            FutureBuilder(
-              future: _track,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const LinearProgressIndicator();
-                }
-                final track = snapshot.data;
-                if (track == null) {
-                  return const Text('None of your sources has this song');
-                }
-                return Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        icon: const Icon(Icons.play_arrow),
-                        label: const Text('Play now'),
-                        onPressed: () {
-                          Navigator.pop(context);
-                          unawaited(app.player.playTracks([track]));
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    LikeButton(track),
-                    IconButton(
-                      tooltip: 'Add to playlist',
-                      icon: const Icon(Icons.playlist_add),
-                      onPressed: () => addToPlaylist(context, () => [track]),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
+                  const SizedBox(width: 8),
+                  LikeButton(track),
+                  IconButton(
+                    tooltip: 'Add to playlist',
+                    icon: const Icon(Icons.playlist_add),
+                    onPressed: () => addToPlaylist(context, () => [track]),
+                  ),
+                ],
+              );
+            },
+          ),
+          TextButton.icon(
+            icon: const Icon(Icons.graphic_eq),
+            label: const Text('Identify another song'),
+            onPressed: _tap,
+          ),
+        ],
       ),
     );
   }

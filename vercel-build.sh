@@ -11,6 +11,7 @@ case "${1:-}" in
     [ -d "$FLUTTER_DIR" ] || git clone --quiet --depth 1 \
       --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$FLUTTER_DIR"
     flutter pub get --enforce-lockfile
+    npm ci --ignore-scripts --no-fund # For api/.
     ;;
   build)
     # Serves the drawing engine from this site instead of from Google.

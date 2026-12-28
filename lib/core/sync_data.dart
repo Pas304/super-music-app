@@ -17,11 +17,13 @@ class SyncData {
     Map<String, SyncedPlaylist>? playlists,
     Songs? liked,
     Songs? played,
+    Songs? found,
     Set<String>? blockedSongs,
     Set<String>? blockedArtists,
   }) : playlists = playlists ?? {},
        liked = liked ?? {},
        played = played ?? {},
+       found = found ?? {},
        blockedSongs = blockedSongs ?? {},
        blockedArtists = blockedArtists ?? {};
 
@@ -29,6 +31,9 @@ class SyncData {
   final Map<String, SyncedPlaylist> playlists;
   final Songs liked;
   final Songs played;
+
+  /// Recognized by ear, newest first. These have an `art`, but no `track`.
+  final Songs found;
   final Set<String> blockedSongs;
   final Set<String> blockedArtists;
 
@@ -62,6 +67,8 @@ class SyncData {
         playlists: playlists,
         liked: _songs(json['liked']),
         played: _songs(json['played']),
+        // Older versions of the app leave it out.
+        found: _songs(json['found'] ?? const []),
         blockedSongs: strings('blocked_songs'),
         blockedArtists: strings('blocked_artists'),
       );
@@ -69,6 +76,10 @@ class SyncData {
       throw const FormatException('the file is damaged');
     }
   }
+
+  /// What the setting `found_songs` holds.
+  static Songs foundSongs(String? saved) =>
+      _songs(saved == null ? const [] : jsonDecode(saved));
 
   static Songs _songs(Object? rows) {
     final songs = <String, Map<String, Object?>>{};
@@ -78,6 +89,7 @@ class SyncData {
         'artist': row['artist'] as String,
         'duration_ms': row['duration_ms'] as int?,
         if (row['at'] case final int at) 'at': at,
+        'art': ?_link(row['art']),
       };
       if (row['track'] case final Map<String, dynamic> t
           // A file path means nothing here, and must not come from outside.
@@ -106,6 +118,7 @@ class SyncData {
     ],
     'liked': liked.values.toList(),
     'played': played.values.toList(),
+    'found': found.values.toList(),
     'blocked_songs': blockedSongs.toList(),
     'blocked_artists': blockedArtists.toList(),
   });
@@ -124,6 +137,7 @@ class SyncData {
       },
       liked: both(liked, held.liked),
       played: both(played, held.played),
+      found: both(found, held.found),
       blockedSongs: blockedSongs.intersection(held.blockedSongs),
       blockedArtists: blockedArtists.intersection(held.blockedArtists),
     );
@@ -168,7 +182,11 @@ Track? trackOf(Map<String, Object?> song) => switch (song['track']) {
 SyncData merge(SyncData? base, SyncData local, SyncData remote) {
   final old = base ?? SyncData();
   local = aligned(local, remote);
-  final played = _mergeSongs(const {}, local.played, remote.played);
+  Songs newest(Songs mine, Songs theirs, int count) => Map.fromEntries(
+    (_mergeSongs(const {}, mine, theirs).entries.toList()
+          ..sort((a, b) => _at(b.value).compareTo(_at(a.value))))
+        .take(count),
+  );
   return SyncData(
     playlists: {
       for (final key in {...remote.playlists.keys, ...local.playlists.keys})
@@ -179,11 +197,8 @@ SyncData merge(SyncData? base, SyncData local, SyncData remote) {
         ),
     },
     liked: _mergeSongs(old.liked, local.liked, remote.liked),
-    played: Map.fromEntries(
-      (played.entries.toList()
-            ..sort((a, b) => _at(b.value).compareTo(_at(a.value))))
-          .take(historyLength),
-    ),
+    played: newest(local.played, remote.played, historyLength),
+    found: newest(local.found, remote.found, foundLength),
     blockedSongs: _mergeKeys(
       old.blockedSongs,
       local.blockedSongs,
@@ -199,6 +214,9 @@ SyncData merge(SyncData? base, SyncData local, SyncData remote) {
 
 /// How much of the listening history is shared.
 const historyLength = 200;
+
+/// How many songs that were recognized are kept.
+const foundLength = 50;
 
 int _at(Map<String, Object?> song) => song['at'] as int? ?? 0;
 
@@ -314,6 +332,7 @@ SyncData aligned(SyncData local, SyncData remote) {
     },
     liked: align(local.liked, remote.liked),
     played: align(local.played, remote.played),
+    found: local.found,
     blockedSongs: local.blockedSongs,
     blockedArtists: local.blockedArtists,
   );

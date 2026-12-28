@@ -178,6 +178,39 @@ void main() {
     expect(server.versions.join(), isNot(contains(FakeSupabase.password)));
   });
 
+  test('recognized songs reach the other device, newest first', () async {
+    Future<void> found(MusicDatabase db, String title, int at) =>
+        db.saveSetting(
+          'found_songs',
+          jsonEncode([
+            {
+              'title': title,
+              'artist': 'Band',
+              'duration_ms': 1,
+              'at': at,
+              'art': 'https://x/$title.jpg',
+            },
+          ]),
+        );
+    await found(pc, 'A', 1);
+    await found(phone, 'B', 2);
+    await pcSync.signIn('me@example.com', FakeSupabase.password);
+    await phoneSync.signIn('me@example.com', FakeSupabase.password);
+    // An older version of the app saves everything but these.
+    server.versions.add(
+      jsonEncode((jsonDecode(server.versions.last) as Map)..remove('found')),
+    );
+    await syncAll();
+    for (final db in [pc, phone]) {
+      final songs = SyncData.foundSongs(await db.setting('found_songs'));
+      expect(songs.values.map((s) => s['title']), ['B', 'A']);
+      expect(songs.values.first['art'], 'https://x/B.jpg');
+    }
+    final saves = server.versions.length;
+    await syncAll();
+    expect(server.versions, hasLength(saves));
+  });
+
   test('a new order reaches the other device and stays', () async {
     final mix = await pc.createPlaylist('Mix');
     await pc.addToPlaylist(mix, [for (final t in 'ABCD'.split('')) song(t)]);
