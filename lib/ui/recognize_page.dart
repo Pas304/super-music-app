@@ -123,8 +123,11 @@ class _SpectrumState extends State<_Spectrum>
   static const _bars = 24;
 
   final _levels = ValueNotifier(List.filled(_bars, 0.0));
+  final _decibels = ValueNotifier(-100);
   late final _ticker = createTicker((_) {
-    final now = loudness(widget.microphone.latest, _bars);
+    final microphone = widget.microphone;
+    final now = loudness(microphone.latest, microphone.rate, _bars);
+    _decibels.value = microphone.level.round();
     _levels.value = [
       // Falls slower than it rises, or it would flicker.
       for (var i = 0; i < _bars; i++) max(now[i], _levels.value[i] * 0.88),
@@ -141,14 +144,40 @@ class _SpectrumState extends State<_Spectrum>
   void dispose() {
     _ticker.dispose();
     _levels.dispose();
+    _decibels.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => RepaintBoundary(
-    child: CustomPaint(
-      size: const Size(240, 48),
-      painter: _BarsPainter(_levels, Theme.of(context).colorScheme.primary),
+    child: Column(
+      children: [
+        CustomPaint(
+          size: const Size(240, 48),
+          painter: _BarsPainter(_levels, Theme.of(context).colorScheme.primary),
+        ),
+        const SizedBox(height: 8),
+        ValueListenableBuilder(
+          valueListenable: _decibels,
+          builder: (context, decibels, _) => SizedBox(
+            width: 240,
+            child: Column(
+              children: [
+                LinearProgressIndicator(
+                  value: (1 + decibels / 70).clamp(0, 1),
+                  semanticsLabel: 'Microphone level',
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  decibels <= -70
+                      ? 'The microphone hears nothing'
+                      : 'Microphone: $decibels dB',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     ),
   );
 }
@@ -242,29 +271,32 @@ class _RecognizePageState extends State<RecognizePage> {
       // Closed or cancelled while the browser asked.
       if (over()) return microphone.stop();
       setState(() => _microphone = microphone);
-      final song = await identify(
+      final answer = await identify(
         microphone,
         cancelled: over,
         onLookUp: (count) => setState(
-          () => _status = count == 1
+          () => _status = count < 3
               ? 'Matching acoustic fingerprint…'
               : 'Expanding search…',
         ),
+        onAnswer: (why) => setState(() => _message = why),
       );
       if (over()) return;
-      if (song != null) return _show(song);
-      final words = microphone.words.trim();
+      if (answer.song case final song?) return _show(song);
+      final why = answer.tried.join(' · ');
+      final words = microphone.words().trim();
       if (words.split(' ').length < 4) {
-        throw const ProviderException(
-          'no match, try again closer to the music or at another part of it',
+        throw ProviderException(
+          '$why. ${microphone.loudest < -45 ? 'The sound was quiet '
+                    '(${microphone.loudest.round()} dB at most), go closer to the '
+                    'music' : 'Try again at another part of the song'}.',
         );
       }
       _lyrics.text = words;
       _searchLyrics(words);
       setState(() {
         _typing = true;
-        _message =
-            'No match by sound. These songs may have the words it heard:';
+        _message = '$why. These songs may have the words it heard:';
       });
     } on PlatformException {
       if (over()) return;
@@ -374,7 +406,7 @@ class _RecognizePageState extends State<RecognizePage> {
       ),
     ),
     SizedBox(
-      height: 48,
+      height: 96,
       child: switch (_microphone) {
         final microphone? => Center(child: _Spectrum(microphone)),
         _ => null,

@@ -69,16 +69,25 @@ It loads only the next song ahead and never fetches a song twice; a song you pic
 
 ## Identify a song
 
-The soundwave button in the search field, or **What song is this?** on Home, listens for up to 14 seconds. It sends the
-recording to `api/recognize.js` after 4, 8 and 12 seconds and stops at the first match. That function reads WebM, MP4
-and WAV, makes a fingerprint of the sound and asks Shazam. The last time it asks [AudD](https://audd.io) too.
+The soundwave button in the search field, or **What song is this?** on Home, listens for up to 12 seconds. It sends the
+recording, a small 16 kHz WAV file, to `api/recognize.js` after 1.5, 3, 5.5, 8 and 12 seconds and stops at the first match.
 
-- Shazam's address is not a public service. It refuses many requests in a short time, and may stop working one day.
-- AudD's public test token allows about 10 songs a day. Set `AUDD_TOKEN` in Vercel to your own for more.
-- Chrome and Edge also turn what they hear into text with their maker's service. If the sound matches nothing, the app
-  shows songs with those words. Safari and the Windows app cannot do this; type some of the lyrics instead.
-- The Windows app and the iPhone app use the function on the web version's server. Its address is in
-  `lib/providers/recognizer.dart`.
+Without keys, that function asks Shazam, and [AudD](https://audd.io)'s trial at the end:
+
+- Shazam's address is not a public service. It needs about 2.5 seconds of sound, refuses many requests in a short time,
+  and may stop working one day.
+- AudD's trial allows about 10 songs a day.
+
+For services of your own, set these in Vercel (Settings, Environment Variables) and deploy again. They are asked first,
+each time, so one song can count as up to five requests on your plan:
+
+- [ACRCloud](https://www.acrcloud.com): `ACRCLOUD_HOST` (such as `identify-eu-west-1.acrcloud.com`),
+  `ACRCLOUD_ACCESS_KEY` and `ACRCLOUD_ACCESS_SECRET` of an Audio & Video Recognition project.
+- AudD: `AUDD_TOKEN`.
+
+Chrome and Edge also turn what they hear into text with their maker's service. If the sound matches nothing, the app
+shows songs with those words. Safari and the Windows app cannot do this; type some of the lyrics instead. The Windows app
+and the iPhone app use the function on the web version's server. Its address is in `lib/providers/recognizer.dart`.
 
 "Recently found" is part of cloud sync.
 

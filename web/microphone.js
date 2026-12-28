@@ -1,36 +1,36 @@
 // Records the room for lib/ui/microphone_web.dart. Rejects without a microphone.
+// Raw sound, as the files that MediaRecorder makes differ between browsers.
 window.openMicrophone = async () => {
-  // Made at once: a browser may refuse sound that a tap did not start.
+  // A phone takes music for noise and removes it, unless told not to.
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+  // Made after that: an iPhone may change its sample rate for the microphone, and
+  // lets a page that records start sound without a tap.
   const context = new AudioContext();
-  context.resume();
-  let stream;
+  // A call or another app interrupts it.
+  const resume = () => ['running', 'closed'].includes(context.state) || context.resume();
+  context.onstatechange = resume;
+  let recorder;
   try {
-    // A phone takes music for noise and removes it, unless told not to.
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    await context.audioWorklet.addModule('recorder.js');
+    recorder = new AudioWorkletNode(context, 'recorder', {
+      channelCount: 1,
+      channelCountMode: 'explicit',
     });
   } catch (error) {
+    stream.getTracks().forEach((track) => track.stop());
     context.close();
     throw error;
   }
-  const isSafari = navigator.vendor.startsWith('Apple');
-  const mimeType = (isSafari
-    ? ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4']
-    : ['audio/webm;codecs=opus', 'audio/mp4']
-  ).find((type) => MediaRecorder.isTypeSupported(type));
-  const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 128000 });
-  const parts = [];
-  recorder.addEventListener('dataavailable', (e) => parts.push(e.data));
-  recorder.start(500);
-
-  const analyser = context.createAnalyser();
-  analyser.fftSize = 1024;
-  context.createMediaStreamSource(stream).connect(analyser);
-  const latest = new Float32Array(analyser.fftSize);
+  // Silent, but some browsers only run what leads to the speaker.
+  context.createMediaStreamSource(stream).connect(recorder).connect(context.destination);
+  resume();
 
   // Not in Safari: it does nothing in an app on the home screen of an iPhone, and
   // could take the microphone from the recorder.
   let words = '';
+  const isSafari = navigator.vendor.startsWith('Apple');
   const speech = !isSafari && window.webkitSpeechRecognition ? new webkitSpeechRecognition() : null;
   if (speech) {
     speech.continuous = speech.interimResults = true;
@@ -41,23 +41,13 @@ window.openMicrophone = async () => {
   }
 
   return {
-    // All since the start, as only the first part says what the format is.
-    soFar: async () => {
-      if (recorder.state === 'recording') {
-        await new Promise((done) => {
-          recorder.addEventListener('dataavailable', done, { once: true });
-          recorder.requestData();
-        });
-      }
-      return new Uint8Array(await new Blob(parts).arrayBuffer());
-    },
-    latest: () => {
-      analyser.getFloatTimeDomainData(latest);
-      return latest;
+    rate: context.sampleRate,
+    listen: (onSound) => {
+      recorder.port.onmessage = (e) => onSound(e.data);
     },
     words: () => words,
     stop: () => {
-      if (recorder.state !== 'inactive') recorder.stop();
+      recorder.port.onmessage = null;
       stream.getTracks().forEach((track) => track.stop());
       if (context.state !== 'closed') context.close();
       speech?.abort();

@@ -15,22 +15,63 @@ typedef FoundSong = ({
   String? art,
 });
 
-/// A recording under way.
-abstract interface class Microphone {
-  /// All of it since the start, as a file.
-  Future<Uint8List> soFar();
+/// Samples per second of what is looked up: one channel, 16 bits each.
+const recordingRate = 16000;
 
-  /// The newest samples, from -1 to 1.
-  Float32List get latest;
+/// A recording under way, of [rate] samples per second. The platform's part
+/// [add]s what it hears.
+class Microphone {
+  Microphone(this.rate, {required this.words, required this.stop});
+
+  final int rate;
 
   /// What was sung or said, where the browser can tell.
-  String get words;
+  final String Function() words;
+  final void Function() stop;
 
-  void stop();
+  /// The newest samples, from -1 to 1.
+  Float32List latest = Float32List(0);
+
+  /// How loud those are and the loudest were, in decibels; 0 is the most.
+  double level = -100;
+  double loudest = -100;
+
+  final _pcm = BytesBuilder();
+  var _sum = 0.0;
+  var _count = 0;
+  var _due = 0;
+
+  void add(Float32List part) {
+    if (part.isEmpty) return;
+    latest = part;
+    var power = 0.0;
+    final samples = ByteData(part.length * 2);
+    var length = 0;
+    for (final sample in part) {
+      power += sample * sample;
+      // The mean of the samples that become one.
+      _sum += sample;
+      _count++;
+      _due += recordingRate;
+      if (_due < rate) continue;
+      _due -= rate;
+      samples.setInt16(
+        length,
+        (_sum / _count * 32767).round().clamp(-32768, 32767),
+        Endian.little,
+      );
+      length += 2;
+      _sum = 0;
+      _count = 0;
+    }
+    _pcm.add(Uint8List.sublistView(samples, 0, length));
+    level = max(-100, 10 * log(power / part.length + 1e-10) / ln10);
+    loudest = max(loudest, level);
+  }
+
+  /// All of it since the start, as a file.
+  Uint8List soFar() => wavFile(_pcm.toBytes());
 }
-
-/// Samples per second of what [wavFile] takes: one channel, 16 bits each.
-const recordingRate = 44100;
 
 /// [pcm] as a WAV file.
 Uint8List wavFile(Uint8List pcm) {
@@ -68,7 +109,8 @@ final _service =
       '/api/recognize',
     );
 
-typedef Answer = ({FoundSong? song, bool silent});
+/// [tried] says what became of each service that did not name the song.
+typedef Answer = ({FoundSong? song, bool silent, List<String> tried});
 
 /// Looks up the song in [recording]. The [last] time, it asks AudD too.
 Future<Answer> recognize(
@@ -86,10 +128,12 @@ Future<Answer> recognize(
         )
         .timeout(const Duration(seconds: 20));
     return switch (jsonDecode(utf8.decode(response.bodyBytes))) {
-      {'song': null, 'silent': final bool silent} => (
-        song: null,
-        silent: silent,
-      ),
+      {
+        'song': null,
+        'silent': final bool silent,
+        'tried': final List<dynamic> tried,
+      } =>
+        (song: null, silent: silent, tried: tried.cast<String>()),
       {
         'song': {
           'title': final String title,
@@ -106,6 +150,7 @@ Future<Answer> recognize(
             art: art,
           ),
           silent: false,
+          tried: const <String>[],
         ),
       {'error': final String message} => throw ProviderException(message),
       _ => throw const ProviderException('the recognition service changed'),
@@ -117,34 +162,39 @@ Future<Answer> recognize(
   }
 }
 
-/// When the recording so far is looked up, while it goes on.
+/// When the recording so far is looked up, while it goes on. Most songs are found
+/// by the second time; hard ones, or in noise, may take all of it.
 const lookUpAfter = [
-  Duration(seconds: 4),
+  Duration(milliseconds: 1500),
+  Duration(seconds: 3),
+  Duration(milliseconds: 5500),
   Duration(seconds: 8),
   Duration(seconds: 12),
 ];
-const listenFor = Duration(seconds: 14);
 
-/// Listens until the song is found, and for [listenFor] at most. Null if nobody
-/// knows the song. Stops [microphone] when it has heard enough.
-Future<FoundSong?> identify(
+/// Listens until the song is found or all of [lookUpAfter] has passed. Stops
+/// [microphone] when it has heard enough. Tells [onAnswer] why there is none yet.
+Future<Answer> identify(
   Microphone microphone, {
   required void Function(int lookUps) onLookUp,
+  required void Function(String why) onAnswer,
   required bool Function() cancelled,
   Future<Answer> Function(Uint8List recording, {required bool last}) ask =
       recognize,
 }) async {
-  final found = Completer<FoundSong>();
-  var answered = false;
+  final found = Completer<Answer>();
+  Answer? newest;
   var heard = false;
   Object? problem;
 
   Future<void> lookUp({required bool last}) async {
     try {
-      final (:song, :silent) = await ask(await microphone.soFar(), last: last);
-      answered = true;
-      heard |= !silent;
-      if (song != null && !found.isCompleted) found.complete(song);
+      final answer = await ask(microphone.soFar(), last: last);
+      if (found.isCompleted) return;
+      if (answer.song != null) return found.complete(answer);
+      newest = answer;
+      heard |= !answer.silent;
+      if (!cancelled()) onAnswer(answer.tried.join(' · '));
     } catch (error) {
       // The next one may work.
       problem = error;
@@ -154,33 +204,34 @@ Future<FoundSong?> identify(
   final lookUps = <Future<void>>[];
   var time = Duration.zero;
   try {
-    for (final next in [...lookUpAfter, listenFor]) {
+    for (final next in lookUpAfter) {
       await Future.any([found.future, Future<void>.delayed(next - time)]);
       if (found.isCompleted || cancelled()) break;
       time = next;
-      if (next == listenFor) break;
       lookUps.add(lookUp(last: next == lookUpAfter.last));
       onLookUp(lookUps.length);
     }
   } finally {
     microphone.stop();
   }
-  if (cancelled()) return null;
   await Future.any([found.future, Future.wait(lookUps)]);
   if (found.isCompleted) return found.future;
-  if (!answered) throw problem!;
-  if (!heard) {
-    throw const ProviderException('it heard nothing, is the sound on?');
+  if (newest case final answer?) {
+    if (heard || cancelled()) return answer;
+    throw const ProviderException(
+      'it heard nothing, check that the microphone is on',
+    );
   }
-  return null;
+  if (problem case final problem?) throw problem;
+  return (song: null, silent: true, tried: const <String>[]); // Cancelled.
 }
 
-/// How loud each of [count] pitches is in [samples], low to high, from 0 to 1.
-List<double> loudness(Float32List samples, int count) => [
+/// How loud each of [count] pitches is in [samples], [rate] a second, low to high, from 0 to 1.
+List<double> loudness(Float32List samples, int rate, int count) => [
   for (var i = 0; i < count; i++)
     () {
-      // From 100 Hz to 6400 Hz; the exact pitch does not matter.
-      final step = 2 * pi * 100 * pow(64, i / (count - 1)) / recordingRate;
+      // From 100 Hz to 6400 Hz.
+      final step = 2 * pi * 100 * pow(64, i / (count - 1)) / rate;
       var (re, im) = (0.0, 0.0);
       for (final (n, sample) in samples.indexed) {
         re += sample * cos(step * n);

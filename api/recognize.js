@@ -1,7 +1,12 @@
 // Names the song in a recording.
-//   POST /api/recognize          the recording: WebM, MP4 or WAV, whole from its start
-//   POST /api/recognize?last=1   the same, and asks AudD too, whose free answers are few
-// Answers {song: {title, artist, duration_ms, art} or null, silent}.
+//   POST /api/recognize          the recording: best a WAV of one channel, 16 bits and
+//                                16000 Hz; also other WAV, WebM and MP4
+//   POST /api/recognize?last=1   the same, and asks AudD's trial, whose answers are few
+// Answers {song: {title, artist, duration_ms, art} or null, silent, tried}, where
+// `tried` says what became of each service that did not name it.
+//
+// With ACRCLOUD_HOST, ACRCLOUD_ACCESS_KEY and ACRCLOUD_ACCESS_SECRET, or AUDD_TOKEN,
+// in the environment, those services come first, and Shazam only if they fail.
 const crypto = require('node:crypto');
 const { fingerprint, RATE } = require('./_shazam.js');
 
@@ -26,8 +31,13 @@ async function readBody(req) {
   return Buffer.concat(parts);
 }
 
+/** Whether `file` is a WAV like those of `wavFile`, which needs no decoder. */
+const isPlain = (file) =>
+  file.length > 44 && file.subarray(8, 40).equals(wavHead(0).subarray(8, 40));
+
 /** Any format as 16-bit samples, one channel, RATE per second. */
 async function toSamples(file) {
+  if (isPlain(file)) return new Int16Array(file.buffer.slice(file.byteOffset + 44, file.byteOffset + (file.length & ~1)));
   const { default: decode } = await import('audio-decode');
   // The bytes tell the format: browsers label it in many ways.
   const sound = await decode(new Uint8Array(file)).catch(() => null);
@@ -50,22 +60,28 @@ async function getJson(url, init = {}) {
   const response = await fetch(url, {
     ...init,
     headers: { ...AGENT, ...init.headers },
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(5000),
   });
+  if (response.status === 429) throw new HttpError(502, 'too many requests, wait a minute');
   if (!response.ok) {
-    throw new HttpError(502, `${new URL(url).host} returned ${response.status}`);
+    throw new HttpError(502, `error ${response.status}`);
   }
   return response.json();
 }
 
-/** Tells the studio version apart from others of the same name. */
-async function lengthOf(isrc) {
-  if (!/^\w{12}$/.test(isrc ?? '')) return null;
+/** What Deezer knows: the length tells the studio version from others of that name. */
+async function releaseOf(isrc) {
+  if (!/^\w{12}$/.test(isrc ?? '')) return {};
   const track = await getJson(`https://api.deezer.com/track/isrc:${isrc}`).catch(() => ({}));
-  return track.duration ? track.duration * 1000 : null;
+  return {
+    duration_ms: track.duration ? track.duration * 1000 : null,
+    art: track.album?.cover_xl ?? null,
+  };
 }
 
 async function askShazam(samples) {
+  // Tried with many songs: it never knows shorter ones, and counts them all the same.
+  if (samples.length < RATE * 2.4) throw new HttpError(502, 'needs 2.5 seconds of sound');
   const id = () => crypto.randomUUID().toUpperCase();
   const query = 'sync=true&webv3=true&sampling=true&connected=&shazamapiversion=v3&sharehub=true&video=v3';
   const { track } = await getJson(
@@ -89,15 +105,15 @@ async function askShazam(samples) {
   return {
     title: track.title,
     artist: track.subtitle,
-    duration_ms: await lengthOf(track.isrc),
+    duration_ms: (await releaseOf(track.isrc)).duration_ms,
     art: track.images?.coverart?.replace(/\d+x\d+\w*\.jpg$/, '600x600bb.jpg') ?? null,
   };
 }
 
-function wavFile(samples) {
+function wavHead(size) {
   const head = Buffer.alloc(44);
   head.write('RIFF');
-  head.writeUInt32LE(36 + samples.byteLength, 4);
+  head.writeUInt32LE(36 + size, 4);
   head.write('WAVEfmt ', 8);
   head.writeUInt32LE(16, 16);
   head.writeUInt16LE(1, 20); // Uncompressed.
@@ -107,9 +123,11 @@ function wavFile(samples) {
   head.writeUInt16LE(2, 32);
   head.writeUInt16LE(16, 34);
   head.write('data', 36);
-  head.writeUInt32LE(samples.byteLength, 40);
-  return new Blob([head, samples]);
+  head.writeUInt32LE(size, 40);
+  return head;
 }
+
+const wavFile = (samples) => new Blob([wavHead(samples.byteLength), samples]);
 
 async function askAudD(samples) {
   const form = new FormData();
@@ -120,7 +138,7 @@ async function askAudD(samples) {
   const { error, result } = await getJson('https://api.audd.io/', { method: 'POST', body: form });
   if (error) {
     const spent = [901, 902].includes(error.error_code);
-    throw new HttpError(502, spent ? "today's free AudD lookups are used up" : error.error_message);
+    throw new HttpError(502, spent ? "today's lookups are used up" : error.error_message);
   }
   if (!result) return null;
   const apple = result.apple_music;
@@ -132,17 +150,64 @@ async function askAudD(samples) {
   };
 }
 
+async function askACRCloud(samples) {
+  const { ACRCLOUD_HOST, ACRCLOUD_ACCESS_KEY, ACRCLOUD_ACCESS_SECRET } = process.env;
+  const time = String(Math.floor(Date.now() / 1000));
+  const signed = ['POST', '/v1/identify', ACRCLOUD_ACCESS_KEY, 'audio', '1', time].join('\n');
+  const file = wavFile(samples);
+  const form = new FormData();
+  form.set('access_key', ACRCLOUD_ACCESS_KEY);
+  form.set('data_type', 'audio');
+  form.set('signature_version', '1');
+  form.set('timestamp', time);
+  form.set('signature', crypto.createHmac('sha1', ACRCLOUD_ACCESS_SECRET).update(signed).digest('base64'));
+  form.set('sample_bytes', String(file.size));
+  form.set('sample', file, 'a.wav');
+  const { status, metadata } = await getJson(`https://${ACRCLOUD_HOST}/v1/identify`, {
+    method: 'POST',
+    body: form,
+  });
+  if (status.code === 1001) return null;
+  if (status.code !== 0) throw new HttpError(502, status.msg);
+  const track = metadata?.music?.[0];
+  if (!track) return null;
+  const release = await releaseOf(track.external_ids?.isrc);
+  return {
+    title: track.title,
+    artist: track.artists.map((a) => a.name).join(', '),
+    duration_ms: track.duration_ms ?? release.duration_ms ?? null,
+    art: release.art ?? null,
+  };
+}
+
+/** The first song that one of `services` names, without waiting for the others. */
+const firstMatch = (services, samples, tried) =>
+  Promise.any(
+    services.map(async ([name, ask]) => {
+      let outcome = 'no match';
+      const song = await ask(samples).catch((error) => {
+        outcome = error.name === 'TimeoutError' ? 'no answer' : error.message;
+      });
+      if (song) return song;
+      tried.push(`${name}: ${outcome}`);
+      throw outcome;
+    }),
+  ).catch(() => null);
+
 async function recognize(file, last) {
   const samples = await toSamples(file);
-  if (!samples.some((s) => Math.abs(s) > 150)) return { song: null, silent: true };
-  const answers = await Promise.allSettled([
-    askShazam(samples),
-    ...(last ? [askAudD(samples)] : []),
-  ]);
-  const song = answers.map((a) => a.value).find(Boolean) ?? null;
-  // One that does not know the song is an answer; it takes all to fail.
-  if (!song && answers.every((a) => a.status === 'rejected')) throw answers[0].reason;
-  return { song, silent: false };
+  // Without automatic gain, a microphone may be very quiet.
+  if (!samples.some((s) => Math.abs(s) > 30)) return { song: null, silent: true, tried: [] };
+  const { ACRCLOUD_HOST, ACRCLOUD_ACCESS_KEY, ACRCLOUD_ACCESS_SECRET, AUDD_TOKEN } = process.env;
+  const own = [];
+  if (ACRCLOUD_HOST && ACRCLOUD_ACCESS_KEY && ACRCLOUD_ACCESS_SECRET) own.push(['ACRCloud', askACRCloud]);
+  if (AUDD_TOKEN) own.push(['AudD', askAudD]);
+  const free = [['Shazam', askShazam]];
+  if (last && !AUDD_TOKEN) free.push(['AudD', askAudD]);
+  const tried = [];
+  const song =
+    (await firstMatch(own, samples, tried)) ?? (await firstMatch(free, samples, tried));
+  return { song, silent: false, tried };
 }
 
 module.exports = async (req, res) => {
