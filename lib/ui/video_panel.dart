@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
 import 'track_list.dart';
-import 'youtube_stub.dart' if (dart.library.js_interop) 'youtube_web.dart';
+import 'youtube_windows.dart' if (dart.library.js_interop) 'youtube_web.dart';
 
 /// YouTube's own player, for songs that no other source has. Its terms want it
 /// visible while it plays, and at least 200 pixels wide and high.
@@ -37,15 +37,12 @@ class VideoPanel extends StatelessWidget {
                       ),
                       AspectRatio(
                         aspectRatio: 16 / 9,
-                        child: HtmlElementView.fromTagName(
+                        child: YouTubeView(
+                          track.uri,
                           key: ValueKey(track.id),
-                          tagName: 'div',
-                          onElementCreated: (host) => showYouTube(
-                            host,
-                            track.uri,
-                            (failed) => player.videoEnded(failed: failed),
-                            (playing) => player.videoPlaying.value = playing,
-                          ),
+                          onEnd: (failed) => player.videoEnded(failed: failed),
+                          onPlaying: (playing) =>
+                              player.videoPlaying.value = playing,
                         ),
                       ),
                     ],

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- What the Windows app shows YouTube's player in, see lib/ui/youtube_windows.dart. -->
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>YouTube</title>
+  <style>html, body, #host { margin: 0; height: 100%; background: #000; overflow: hidden }</style>
+</head>
+<body>
+  <div id="host"></div>
+  <script>const silence = () => {};</script>
+  <script src="youtube.js"></script>
+  <script>
+    const tell = (...message) => chrome.webview.postMessage(message);
+    showYouTube(
+      document.getElementById('host'),
+      new URLSearchParams(location.search).get('v'),
+      (failed) => tell('end', failed),
+      (playing) => tell('playing', playing),
+    );
+  </script>
+</body>
+</html>

@@ -44,6 +44,12 @@ To check that songs really resolve to their full length, ask the real services:
 Songs you play or download are kept for offline use, up to the limit in Settings (2 GB at first).
 Past it, the least recently played are removed.
 
+**YouTube's own player.** If the volunteer servers refuse and no other source has the song, the Windows app and the web
+version show the video in YouTube's own player, which may show ads. The Windows app uses Edge's WebView2 for it, which
+Windows comes with. YouTube does not allow playing in the background, so the video pauses while the window is minimized,
+and a queue that reaches such a song then goes on to the next one. The volume slider and the equalizer do not reach the
+video; it has its own volume button.
+
 **Leaving YouTube.** If you switch YouTube Music off, songs saved from it are moved to SoundCloud or Audius when the app
 starts, if one of them has the same recording at the album's length. The rest keep playing from YouTube; Settings has
 a button to look for them again.

@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../core/models.dart';
@@ -90,6 +91,10 @@ bool isWrongLength(Duration? full, Duration? length) =>
     (full - length).abs() > const Duration(seconds: lengthTolerance);
 
 const userAgent = 'FlutterMusicPlayer/0.1';
+
+/// Whether YouTube's own player can take over where no server has a song.
+bool get hasYouTubePlayer =>
+    kIsWeb || defaultTargetPlatform == TargetPlatform.windows;
 
 /// Not in browsers: they send their own, and Safari and Firefox would first ask
 /// each server for leave to change it.

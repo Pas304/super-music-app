@@ -16,7 +16,7 @@ import 'package:path/path.dart' as p;
 import '../core/database.dart';
 import '../core/models.dart';
 import '../providers/music_provider.dart';
-import '../ui/youtube_stub.dart'
+import '../ui/youtube_windows.dart'
     if (dart.library.js_interop) '../ui/youtube_web.dart';
 import 'equalizer.dart';
 import 'lazy_audio_source.dart';
@@ -88,6 +88,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       final duration = player.duration;
       if (kIsWeb ||
           dataSaver ||
+          _isSilence(_current) ||
           current == null ||
           current.id == _autoSaved ||
           duration == null) {
@@ -126,7 +127,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<List<Track>> Function()? _more;
   bool _extending = false;
 
-  /// The song that YouTube's own player shows, in browsers only.
+  bool get _hasVideo => browser || hasYouTubePlayer;
+
+  /// The song that YouTube's own player shows; not on phones without a browser.
   final video = ValueNotifier<Track?>(null);
   final videoPlaying = ValueNotifier(false);
 
@@ -223,13 +226,15 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   bool _queueable(Track track) => _providers.has(track.providerId);
 
-  /// Browsers want every address up front, but those from YouTube expire. Such a
-  /// song waits in the queue as [_silence] until it is next.
-  bool _isLate(Track track) => browser && track.providerId == 'invidious_piped';
+  /// Browsers want every address up front, but those from YouTube expire. Often
+  /// there is none, and then the video has to take over before the engine skips
+  /// the song. So it waits in the queue as [_silence] until it is next.
+  bool _isLate(Track track) =>
+      _hasVideo && track.providerId == 'invidious_piped';
 
   /// Longer than a lookup takes. An iPhone only lets a locked page go on while
   /// something plays.
-  static final _silence = Uri.base.resolve('silence.wav');
+  static final _silence = webFile('silence.wav');
   static bool _isSilence(AudioSource? source) =>
       source is UriAudioSource && source.uri == _silence;
   AudioSource? _lookedUp;
@@ -243,7 +248,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Gives the next song its address, or starts over at the current one if it
   /// still has none.
   void _lookUpLate() {
-    if (!browser || _starting) return;
+    if (!_hasVideo || _starting) return;
     if (_isSilence(_current)) {
       if (player.playing) _restart();
       return;
@@ -288,11 +293,12 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<Track?> _elsewhere(Track track) async =>
       findElsewhere?.call(track).timeout(const Duration(seconds: 12));
 
-  /// A locked phone does not play videos.
+  /// A locked phone does not play videos, and YouTube does not allow it in a
+  /// minimized window.
   static bool get _locked =>
-      defaultTargetPlatform != TargetPlatform.windows &&
-      defaultTargetPlatform != TargetPlatform.macOS &&
-      defaultTargetPlatform != TargetPlatform.linux &&
+      (!kIsWeb ||
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android) &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.hidden;
 
   /// Starts at [index], or at the first song that can play here. With [more],

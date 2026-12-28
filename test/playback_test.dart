@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -311,5 +313,60 @@ void main() {
     expect(browser.video.value, isNull);
     expect(browser.isLoaded, isTrue);
     expect(browser.track?.title, 'c');
+  });
+
+  test("Windows: YouTube's own player takes over in a queue, except while "
+      'minimized', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final binding = TestWidgetsFlutterBinding.instance;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+    final youTube = SlowProvider('invidious_piped');
+    final app = PlayerHandler(
+      ProviderRegistry()
+        ..register(provider)
+        ..register(youTube),
+      await MusicDatabase.open(
+        databaseFactoryFfiNoIsolate,
+        inMemoryDatabasePath,
+      ),
+      cacheDir: '',
+      artUri: (_) => null,
+    )..findElsewhere = (_) async => null;
+    for (final name in ['a', 'c']) {
+      provider.lookups[name] = Completer()..complete();
+    }
+    final queue = [song('a'), song('b', source: 'invidious_piped'), song('c')];
+    Future<void> reachB() async {
+      youTube.lookups.remove('b');
+      await app.playTracks(queue, index: 0);
+      await settle();
+      expect(app.track?.title, 'a');
+      // While the song before it plays, and again at its turn.
+      youTube.lookups['b']!.completeError('down');
+      await settle();
+      await app.player.seek(Duration.zero, index: 1);
+      await settle();
+    }
+
+    await reachB();
+    expect(app.video.value?.title, 'b');
+    expect(app.player.playing, isFalse);
+    app.videoEnded();
+    await settle();
+    expect(app.video.value, isNull);
+    expect(app.track?.title, 'c');
+
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+    ]) {
+      binding.handleAppLifecycleStateChanged(state);
+    }
+    await reachB();
+    expect(app.video.value, isNull);
+    expect(app.track?.title, 'c');
   });
 }

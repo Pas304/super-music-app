@@ -77,8 +77,7 @@ class InvidiousPipedProvider
   Future<List<Track>> search(String query) async {
     final tracks = await _official(query)
         .catchError((_) => _searchServers(query));
-    // Browsers have YouTube's own player as well.
-    if (!kIsWeb && tracks.isNotEmpty) _requireStreams(tracks.first);
+    if (!hasYouTubePlayer && tracks.isNotEmpty) _requireStreams(tracks.first);
     return tracks;
   }
 
@@ -200,14 +199,13 @@ class InvidiousPipedProvider
 
   @override
   Future<Uri> resolve(Track track) async {
-    // In browsers YouTube's own player is waiting to take over.
-    if (kIsWeb && _streamer == null && _failedLately) {
+    if (hasYouTubePlayer && _streamer == null && _failedLately) {
       throw const ProviderException('no public server is answering right now');
     }
     try {
       return await _resolve(track)
-      // In browsers, YouTube's own player starts sooner than that.
-      .timeout(Duration(seconds: kIsWeb ? 7 : 30));
+      // YouTube's own player starts sooner than that.
+      .timeout(Duration(seconds: hasYouTubePlayer ? 7 : 30));
     } catch (_) {
       // One missing song says nothing about a server that gave others.
       if (_streamer == null) _streamsFailedAt = DateTime.now();
