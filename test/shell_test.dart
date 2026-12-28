@@ -188,44 +188,21 @@ void main() {
       expect(tester.takeException(), isNull);
 
       const big = '0000000000000000000001';
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        (call) async => call.method == 'Clipboard.getData'
-            ? {'text': 'https://open.spotify.com/track/$big'}
-            : null,
-      );
       final spotify = MockClient(
         (request) async => http.Response(
-          request.url.path.startsWith('/playlist/')
-              ? '<meta name="music:song_count" content="175"/>'
-              : '<script id="__NEXT_DATA__" type="application/json">'
-                    '${jsonEncode({
-                      'props': {
-                        'pageProps': {
-                          'state': {
-                            'data': {
-                              'entity': {
-                                'name': 'A playlist with quite a long name to fit',
-                                'title': 'Copied song',
-                                'artists': [
-                                  {'name': 'Someone'},
-                                ],
-                                'trackList': [
-                                  if (request.url.path.endsWith(big))
-                                    for (var i = 0; i < 98; i++) {'title': 'Song $i', 'subtitle': 'X'},
-                                  {'title': 'Found', 'subtitle': ''},
-                                  {
-                                    'title': 'Nowhere', 'subtitle': 'Nobody',
-                                    // Too short to be the only song the fake source has.
-                                    'duration': 1000,
-                                  },
-                                ],
-                              },
-                            },
-                          },
-                        },
-                      },
-                    })}</script>',
+          jsonEncode({
+            'name': 'A playlist with quite a long name to fit',
+            'artworkUrl': null,
+            'total': request.url.query.endsWith(big) ? 175 : 2,
+            'tracks': [
+              if (request.url.query.endsWith(big))
+                for (var i = 0; i < 173; i++)
+                  {'title': 'Song $i', 'artist': 'X'},
+              {'title': 'Found', 'artist': ''},
+              // Too short to be the only song the fake source has.
+              {'title': 'Nowhere', 'artist': 'Nobody', 'durationMs': 1000},
+            ],
+          }),
           200,
         ),
       );
@@ -255,9 +232,7 @@ void main() {
           'https://open.spotify.com/playlist/$big',
         );
         await tap('Find playlist');
-        expect(find.text('Songs: 100 of 175'), findsOneWidget);
-        await tap('Add copied songs');
-        expect(find.text('Songs: 101 of 175'), findsOneWidget);
+        expect(find.text('Songs: 175'), findsOneWidget);
         await tap('Back');
         await tester.enterText(
           find.byType(TextField).last,

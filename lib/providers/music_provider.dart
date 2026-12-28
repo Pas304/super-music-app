@@ -106,9 +106,14 @@ bool get hasYouTubePlayer =>
 /// each server for leave to change it.
 const agentHeader = kIsWeb ? <String, String>{} : {'User-Agent': userAgent};
 
-/// `api/proxy.js` on the web version's own server, for what refuses browsers.
+/// Where the web version is. The apps use the functions in `api/` there too.
+final webServer = kIsWeb
+    ? Uri.base
+    : Uri.https('super-music-app-eosin.vercel.app');
+
+/// `api/proxy.js`, for what refuses browsers.
 Uri relay(Map<String, String> query) =>
-    Uri.base.resolve('/api/proxy').replace(queryParameters: query);
+    webServer.resolve('/api/proxy').replace(queryParameters: query);
 
 /// Runs [work] so that its requests stop once [abort] completes, or, with null,
 /// so that they outlive a search around it.

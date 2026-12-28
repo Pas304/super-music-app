@@ -48,63 +48,66 @@ class Source implements MusicProvider {
 }
 
 void main() {
-  http.Response page(Object pageProps) => http.Response.bytes(
-    utf8.encode(
-      '<html><script id="__NEXT_DATA__" type="application/json">'
-      '${jsonEncode({
-        'props': {'pageProps': pageProps},
-      })}</script></html>',
-    ),
-    200,
-  );
-
-  test('Spotify: link forms, page parsing and private playlists', () async {
-    final asked = <String>[];
+  test('Spotify: link forms, every song of a long playlist, and private '
+      'playlists', () async {
+    final asked = <Uri>[];
     final client = MockClient((request) async {
-      asked.add('${request.url}');
-      return page({
-        'state': {
-          'data': {
-            'entity': {
-              'name': 'Été',
-              'coverArt': {
-                'sources': [
-                  {'url': 'https://img/1'},
-                ],
-              },
-              'trackList': [
-                {'title': 'A', 'subtitle': 'X,\u00A0Y', 'duration': 1000},
-                {'title': 'Talk', 'subtitle': 'Z', 'entityType': 'episode'},
-              ],
-            },
-          },
-        },
-      });
+      asked.add(request.url);
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'name': 'Été',
+            'artworkUrl': 'https://img/1',
+            'total': 1234,
+            'tracks': [
+              for (var i = 0; i < 1234; i++)
+                {
+                  'title': 'T$i',
+                  'artist': 'X, Y',
+                  'album': 'Z',
+                  'durationMs': i == 0 ? null : 3000,
+                  'artworkUrl': i == 0 ? null : 'https://img/T$i',
+                },
+            ],
+          }),
+        ),
+        200,
+      );
     });
     for (final link in [
       'https://open.spotify.com/playlist/$id?si=abc',
-      ' https://open.spotify.com/intl-fr/playlist/$id',
+      ' https://open.spotify.com/intl-fr/playlist/$id?si=a_b-c&pi=d',
+      'https://open.spotify.com/playlist/$id?utm_source=share-menu&pi=x',
       'open.spotify.com/embed/playlist/$id',
       'spotify:playlist:$id',
     ]) {
-      final playlist = await fetchSpotify(link, client: client);
+      final playlist = await fetchPlaylist(link, client: client);
       expect((playlist.name, playlist.art), ('Été', 'https://img/1'));
-      expect(playlist.songs, [song('A', 'X, Y', 1)]);
+      expect(playlist.songs, hasLength(1234));
+      expect(playlist.songs.first, song('T0', 'X, Y'));
+      expect(playlist.songs.last, song('T1233', 'X, Y', 3));
+      expect(
+        (playlist.arts.first, playlist.arts.last),
+        (null, 'https://img/T1233'),
+      );
+      expect(playlist.isPartial, isFalse);
     }
-    expect(asked.toSet(), {'https://open.spotify.com/embed/playlist/$id'});
+    expect(asked.map((uri) => uri.query).toSet(), {'spotify=playlist%2F$id'});
     for (final link in [
       '',
       'https://example.com/playlist/$id',
       'spotify.com',
     ]) {
-      expect(fetchSpotify(link, client: client), throwsFormatException);
+      expect(fetchPlaylist(link, client: client), throwsFormatException);
     }
     await expectLater(
-      fetchSpotify(
+      fetchPlaylist(
         'spotify:playlist:$id',
-        client: MockClient((_) async => page({'status': 404})),
+        client: MockClient((_) async => http.Response('{}', 404)),
       ),
-      throwsA(isA<ProviderException>()),
+      throwsA(
+        isA<ProviderException>().having((e) => '$e', '', contains('public')),
+      ),
     );
   });
 
@@ -315,73 +318,6 @@ void main() {
         isA<ProviderException>().having((e) => '$e', '', contains('public')),
       ),
     );
-  });
-
-  test('Spotify: copied links bring in songs past the first 100', () async {
-    String songId(int i) => '$i'.padLeft(22, '0');
-    var failures = 1;
-    final client = MockClient((request) async {
-      final path = request.url.path;
-      if (path == '/playlist/$id') {
-        return http.Response(
-          '<meta name="music:song_count" content="103"/>',
-          200,
-        );
-      }
-      if (path == '/embed/playlist/$id') {
-        return page({
-          'state': {
-            'data': {
-              'entity': {
-                'name': 'Big',
-                'trackList': [
-                  for (var i = 0; i < 100; i++)
-                    {'title': 'T$i', 'uri': 'spotify:track:${songId(i)}'},
-                ],
-              },
-            },
-          },
-        });
-      }
-      final i = int.parse(path.split('/').last);
-      if (i == 101 && failures-- > 0) return http.Response('', 429);
-      if (i == 102) return page({'status': 404});
-      return page({
-        'state': {
-          'data': {
-            'entity': {
-              'title': 'T$i',
-              'artists': [
-                {'name': 'A'},
-                {'name': 'B'},
-              ],
-              'duration': 3000,
-            },
-          },
-        },
-      });
-    });
-    final first = await fetchSpotify('spotify:playlist:$id', client: client);
-    expect(
-      (first.songs.length, first.total, first.isPartial),
-      (100, 103, true),
-    );
-    Future<ImportedPlaylist> add(String copied) => addSpotifySongs(
-      first,
-      copied,
-      client: client,
-      retryDelay: Duration.zero,
-    );
-    final all = await add(
-      [
-        for (var i = 0; i < 103; i++)
-          'https://open.spotify.com/track/${songId(i)}',
-      ].join('\n'),
-    );
-    expect(all.songs.length, 102, reason: 'one song is no longer public');
-    expect(all.songs.last, song('T101', 'A, B', 3));
-    expect(all.spotifyIds.last, songId(101));
-    expect(add('nothing'), throwsFormatException);
   });
 
   test('files: Exportify CSV, Spotify JSON and M3U', () {

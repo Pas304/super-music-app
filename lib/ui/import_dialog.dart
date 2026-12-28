@@ -1,5 +1,4 @@
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
@@ -26,9 +25,6 @@ class _ImportDialogState extends State<ImportDialog> {
   /// Read, and waiting for the user to start.
   List<ImportedPlaylist> _choices = const [];
   ImportedPlaylist? _playlist;
-
-  /// Songs read so far, while adding copied links.
-  (int, int)? _reading;
 
   /// Set while matching.
   int? _done;
@@ -66,27 +62,10 @@ class _ImportDialogState extends State<ImportDialog> {
       if (mounted) setState(() => _error = 'Could not read it: $error');
     } finally {
       if (mounted) {
-        setState(() {
-          _loading = false;
-          _reading = null;
-        });
+        setState(() => _loading = false);
       }
     }
   }
-
-  Future<void> _paste(ImportedPlaylist playlist) => _read(() async {
-    final copied = await Clipboard.getData(Clipboard.kTextPlain);
-    return [
-      await addSpotifySongs(
-        playlist,
-        copied?.text ?? '',
-        cancelled: () => !mounted,
-        onProgress: (done, total) {
-          if (mounted) setState(() => _reading = (done, total));
-        },
-      ),
-    ];
-  });
 
   Future<List<ImportedPlaylist>?> _pick() async {
     final file = await FilePicker.pickFile(
@@ -156,11 +135,7 @@ class _ImportDialogState extends State<ImportDialog> {
           ),
           FilledButton(
             onPressed: _loading ? null : () => _import(playlist),
-            child: Text(
-              playlist.isPartial
-                  ? 'Import only ${playlist.songs.length}'
-                  : 'Import',
-            ),
+            child: const Text('Import'),
           ),
         ],
       ),
@@ -291,33 +266,9 @@ class _ImportDialogState extends State<ImportDialog> {
           ),
         ],
       ),
-      if (playlist.isPartial && playlist.spotifyIds.isEmpty) ...[
+      if (playlist.isPartial) ...[
         const SizedBox(height: 16),
-        const Text('Apple Music\'s public page does not list the rest.'),
-      ] else if (playlist.isPartial) ...[
-        const SizedBox(height: 16),
-        const Text(
-          'Spotify\'s public page stops at 100 songs. To get the rest:\n'
-          '1. Open the playlist in the Spotify desktop app.\n'
-          '2. Click any song, then press Ctrl+A and Ctrl+C.\n'
-          '3. Come back here and press the button.',
-        ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: _loading ? null : () => _paste(playlist),
-          icon: const Icon(Icons.content_paste),
-          label: const Text('Add copied songs'),
-        ),
-        const SizedBox(height: 12),
-        if (_reading case (final done, final total)) ...[
-          LinearProgressIndicator(
-            value: done / total,
-            semanticsLabel: 'Reading songs',
-          ),
-          const SizedBox(height: 4),
-          Text('Reading songs: $done of $total'),
-        ] else
-          const Text('Or export it with Exportify and import the CSV file.'),
+        const Text('The public page does not show the other songs.'),
       ],
     ],
   );

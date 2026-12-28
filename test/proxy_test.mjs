@@ -142,3 +142,84 @@ test('relays only the catalogue lookups that the app makes', async (t) => {
   }
   assert.equal(asked.length, 6);
 });
+
+test('reads every song of a Spotify playlist, not only the 100 on its page', async (t) => {
+  const before = globalThis.fetch;
+  const id = (i) => `${i}`.padStart(22, '0');
+  const uri = (i) => `spotify:track:${id(i)}`;
+  const page = (state) => new Response(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { state } } })}</script>`);
+  const settings = { session: { accessToken: 'visitor' } };
+  let named = true;
+  let listed = true;
+  let busy = 0;
+  let most = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.hostname === '127.0.0.1') return real(input, init);
+    if (url.hostname === 'open.spotify.com') {
+      const [, , kind, of] = url.pathname.split('/');
+      if (kind === 'track') return page({ data: { entity: { title: `T${+of}`, artists: [{ name: 'A' }, { name: 'B' }], duration: 5 } } });
+      if (+of === 404) return page(undefined);
+      const rows = kind === 'album' ? 2 : 100;
+      const trackList = Array.from({ length: rows }, (_, i) => ({ uri: uri(i), title: `T${i}`, subtitle: 'A,\u00a0B', duration: 5 }));
+      return page({ settings, data: { entity: { name: 'Long', coverArt: { sources: [{ url: 'cover' }] }, trackList } } });
+    }
+    assert.equal(init.headers.Authorization, 'Bearer visitor');
+    if (url.hostname === 'spclient.wg.spotify.com') {
+      if (!listed) return new Response('', { status: 429 });
+      const items = Array.from({ length: 1030 }, (_, i) => ({ uri: uri(i) }));
+      items.push({ uri: 'spotify:episode:x' }, { uri: 'spotify:local:Me+%26+You::Own%3A+file:61' }, { uri: uri(0) });
+      return Response.json({ contents: { items } });
+    }
+    assert.equal(url.hostname, 'api-partner.spotify.com');
+    const { uris, offset } = JSON.parse(url.searchParams.get('variables'));
+    if (url.searchParams.get('operationName') === 'queryAlbum') {
+      const items = Array.from({ length: Math.min(300, 350 - offset) }, (_, i) => ({ track: { uri: uri(offset + i) } }));
+      return Response.json({ data: { albumUnion: { tracksV2: { totalCount: 350, items } } } });
+    }
+    if (!named) return Response.json({ errors: [{ message: 'PersistedQueryNotFound' }] });
+    assert.ok(uris.length <= 50);
+    most = Math.max(most, ++busy);
+    await new Promise((r) => setTimeout(r, 1));
+    busy--;
+    const tracks = uris.map((u) => {
+      const i = +u.split(':')[2];
+      const sources = [{ url: 'small', width: 64 }, { url: `art${i}`, width: 640 }];
+      return {
+        name: `T${i}`,
+        artists: { items: [{ profile: { name: 'A' } }, { profile: { name: 'B' } }] },
+        albumOfTrack: { name: 'Record', coverArt: { sources } },
+        duration: { totalMilliseconds: 1000 + i },
+      };
+    });
+    return Response.json({ data: { tracks } });
+  };
+  const server = http.createServer(proxy).listen(0, '127.0.0.1');
+  t.after(() => {
+    server.close();
+    globalThis.fetch = before;
+  });
+  await new Promise((r) => server.once('listening', r));
+  const ask = (path) => fetch(`http://127.0.0.1:${server.address().port}/api/proxy?spotify=${path}`);
+
+  const all = await (await ask(`playlist/${id(1)}`)).json();
+  assert.equal(all.name, 'Long');
+  assert.equal(all.total, 1031);
+  assert.deepEqual(all.tracks.slice(0, 1030).map((s) => s.title), Array.from({ length: 1030 }, (_, i) => `T${i}`));
+  assert.deepEqual(all.tracks[150], { title: 'T150', artist: 'A, B', album: 'Record', durationMs: 1150, artworkUrl: 'art150' });
+  assert.deepEqual(all.tracks[1030], { title: 'Own: file', artist: 'Me & You', album: null, durationMs: 61000, artworkUrl: null });
+  assert.equal(most, 4);
+  assert.equal((await (await ask(`album/${id(1)}`)).json()).tracks.length, 350);
+
+  // Without the names of the web player's questions, one page per song.
+  named = false;
+  const slow = await (await ask(`playlist/${id(1)}`)).json();
+  assert.equal(slow.tracks.length, 1031);
+  assert.equal(slow.tracks[500].title, 'T500');
+
+  // An error rather than the first 100 songs as if they were all.
+  listed = false;
+  assert.equal((await ask(`playlist/${id(1)}`)).status, 429);
+  assert.equal((await ask(`playlist/${id(404)}`)).status, 404);
+  for (const bad of ['playlist/x', `track/${id(1)}`, `playlist/${id(1)}/../x`]) assert.equal((await ask(bad)).status, 400, bad);
+});

@@ -16,11 +16,11 @@ Future<ImportedPlaylist> fetchPlaylist(
   String link, {
   http.Client? client,
 }) async {
-  if (RegExp(r'spotify(\.com/|:)').hasMatch(link)) {
-    return fetchSpotify(link, client: client);
-  }
   final own = client ?? http.Client();
   try {
+    if (RegExp(r'spotify(\.com/|:)').hasMatch(link)) {
+      return await fetchSpotify(link, own);
+    }
     if (RegExp(
           r'music\.apple\.com/(?:([a-z]{2})/)?(playlist|album)/'
           r'(?:[^/?#\s]+/)?(pl\.[\w-]+|\d+)',

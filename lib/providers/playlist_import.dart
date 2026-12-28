@@ -1,8 +1,7 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show kIsWeb, setEquals;
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:http/http.dart' as http;
 
 import '../core/models.dart';
@@ -15,7 +14,6 @@ class ImportedPlaylist {
     this.art,
     this.arts = const [],
     this.videos = const {},
-    this.spotifyIds = const [],
     this.total,
   });
 
@@ -29,24 +27,15 @@ class ImportedPlaylist {
   /// Which of [songs] are videos, whose length may not be the song's.
   final Set<int> videos;
 
-  /// Lines up with [songs] when they came from a Spotify link.
-  final List<String> spotifyIds;
-
-  /// How many songs the service says it has, if that is more than it listed.
+  /// How many songs the service says it has.
   final int? total;
 
   bool get isPartial => total != null && songs.length < total!;
 }
 
-/// Spotify's embed page lists no more than this.
-const _spotifyPageLimit = 100;
-
-/// Reads a public playlist or album from the page Spotify offers for embedding,
-/// which needs no account.
-Future<ImportedPlaylist> fetchSpotify(
-  String link, {
-  http.Client? client,
-}) async {
+/// Reads all songs of a public playlist or album. `api/proxy.js` puts them
+/// together from what Spotify shows without an account.
+Future<ImportedPlaylist> fetchSpotify(String link, http.Client client) async {
   final match = RegExp(
     r'spotify(?:\.com/|:)(?:\S*[/:])?(playlist|album)[/:]([A-Za-z0-9]{22})\b',
   ).firstMatch(link);
@@ -55,157 +44,40 @@ Future<ImportedPlaylist> fetchSpotify(
       'Paste a link like https://open.spotify.com/playlist/…',
     );
   }
-  final path = '${match[1]}/${match[2]}';
-  if (await _spotifyEntity(path, client)
-      case {'name': final String name, 'trackList': final List<dynamic> rows} &&
-          final Map<String, dynamic> entity) {
-    final songs = <String, ImportedSong>{};
-    for (final (i, row) in rows.cast<Map<String, dynamic>>().indexed) {
-      if (row['entityType'] == 'episode') continue;
-      final song = _song(
-        row['title'],
-        row['subtitle'],
-        Duration(milliseconds: (row['duration'] as num?)?.round() ?? 0),
-      );
-      if (song != null) songs['${row['uri'] ?? i}'.split(':').last] = song;
-    }
-    return ImportedPlaylist(
-      name,
-      songs.values.toList(),
-      spotifyIds: songs.keys.toList(),
-      total: rows.length < _spotifyPageLimit
-          ? null
-          : await _spotifyCount(path, client),
-      art: switch (entity['coverArt']) {
-        {'sources': [{'url': final String url}, ...]} => url,
-        _ => null,
-      },
-    );
-  }
-  throw const ProviderException(
-    'Spotify did not show this playlist. Check that it is public',
-  );
-}
-
-Future<String> _spotifyPage(String path, http.Client? client) async {
-  if (kIsWeb) {
-    throw const FormatException(
-      'Browsers cannot read Spotify links. Use a playlist file here, or the '
-      'app for Windows or iPhone',
-    );
-  }
-  final uri = Uri.https('open.spotify.com', '/$path');
-  const headers = agentHeader;
-  final response =
-      await (client?.get(uri, headers: headers) ??
-              http.get(uri, headers: headers))
-          .timeout(const Duration(seconds: 20));
-  if (response.statusCode != 200) {
-    throw ProviderException('Spotify returned ${response.statusCode}');
-  }
-  return utf8.decode(response.bodyBytes);
-}
-
-/// What an embed page is about; null if Spotify does not show it publicly.
-Future<Map<String, dynamic>?> _spotifyEntity(
-  String path,
-  http.Client? client,
-) async {
-  final data = RegExp(
-    r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>',
-    dotAll: true,
-  ).firstMatch(await _spotifyPage('embed/$path', client))?[1];
-  if (data == null) {
-    throw const ProviderException(
-      'Spotify changed its page; use a file instead',
-    );
-  }
-  return switch (jsonDecode(data)) {
-    {
-      'props': {
-        'pageProps': {
-          'state': {'data': {'entity': final Map<String, dynamic> entity}},
-        },
-      },
-    } =>
-      entity,
-    _ => null,
-  };
-}
-
-/// The number of songs, which only the full page gives.
-Future<int?> _spotifyCount(String path, http.Client? client) async {
+  final Object? json;
   try {
-    final count = RegExp(r'music:song_count"\s+content="(\d+)"')
-        .firstMatch(await _spotifyPage(path, client))?[1];
-    return count == null ? null : int.parse(count);
-  } catch (_) {
-    return null; // Only used to tell the user that songs are missing.
-  }
-}
-
-/// Adds the songs behind [copied] Spotify song links to [playlist]. This is how
-/// songs past the page limit get in: Spotify's app copies one link per song,
-/// and every song has its own public page.
-Future<ImportedPlaylist> addSpotifySongs(
-  ImportedPlaylist playlist,
-  String copied, {
-  http.Client? client,
-  void Function(int done, int total)? onProgress,
-  bool Function()? cancelled,
-  Duration retryDelay = const Duration(seconds: 3),
-}) async {
-  final known = playlist.spotifyIds.toSet();
-  final ids = {
-    for (final m in RegExp(r'track[/:]([A-Za-z0-9]{22})').allMatches(copied))
-      m[1]!,
-  }.difference(known).toList();
-  if (ids.isEmpty) {
-    throw const FormatException(
-      'No new song links were copied. Follow the steps and try again',
+    json = await getJson(
+      client,
+      relay({'spotify': '${match[1]}/${match[2]}'}),
+      timeout: const Duration(seconds: 90), // For the longest ones.
+    );
+  } on ProviderException catch (error) {
+    if (error.statusCode != 404) rethrow;
+    throw const ProviderException(
+      'Spotify did not show this playlist. Check that it is public',
     );
   }
-  final songs = List<ImportedSong?>.filled(ids.length, null);
-  var next = 0;
-  var done = 0;
-  Future<void> work() async {
-    while (next < ids.length && !(cancelled?.call() ?? false)) {
-      final index = next++;
-      Map<String, dynamic>? entity;
-      for (var attempt = 0; ; attempt++) {
-        try {
-          entity = await _spotifyEntity('track/${ids[index]}', client);
-          break;
-        } catch (_) {
-          if (attempt == 2) {
-            next = ids.length; // The others need not go on.
-            rethrow;
-          }
-          await Future<void>.delayed(retryDelay * (attempt + 1));
-        }
-      }
-      if (entity case {'title': final title, 'artists': final List artists}) {
-        songs[index] = _jsonSong({
-          'title': title,
-          'artists': artists,
-          'duration_ms': entity['duration'],
-        });
-      }
-      onProgress?.call(++done, ids.length);
-    }
+  final {
+    'name': name as String?,
+    'artworkUrl': art as String?,
+    'total': total as int?,
+    'tracks': rows as List,
+  } = json as Map;
+  final songs = <ImportedSong>[];
+  final arts = <String?>[];
+  for (final row in rows.cast<Map>()) {
+    final ms = row['durationMs'] as int? ?? 0;
+    final song = _song(row['title'], row['artist'], Duration(milliseconds: ms));
+    if (song == null) continue;
+    songs.add(song);
+    arts.add(row['artworkUrl'] as String?);
   }
-
-  await Future.wait([for (var i = 0; i < 4; i++) work()]);
   return ImportedPlaylist(
-    playlist.name,
-    [...playlist.songs, ...songs.nonNulls],
-    spotifyIds: [
-      ...playlist.spotifyIds,
-      for (final (i, id) in ids.indexed)
-        if (songs[i] != null) id,
-    ],
-    art: playlist.art,
-    total: playlist.total,
+    name == null || name.isEmpty ? 'Spotify playlist' : name,
+    songs,
+    art: art,
+    arts: arts,
+    total: total,
   );
 }
 

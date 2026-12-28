@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import 'music_provider.dart';
@@ -104,10 +103,7 @@ Uint8List wavFile(Uint8List pcm) {
 }
 
 /// `api/recognize.js`, which only the web version has on its own server.
-final _service =
-    (kIsWeb ? Uri.base : Uri.https('super-music-app-eosin.vercel.app')).resolve(
-      '/api/recognize',
-    );
+final _service = webServer.resolve('/api/recognize');
 
 /// [tried] says what became of each service that did not name the song.
 typedef Answer = ({FoundSong? song, bool silent, List<String> tried});

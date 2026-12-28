@@ -104,9 +104,10 @@ on the sources you have switched on.
 Many YouTube playlists hold music videos, which can be longer than the song. The import looks up the length of the
 official release first, so that it finds the studio recording.
 
-Spotify's public page lists at most 100 songs. For a longer playlist the import window shows what to do:
-open it in the Spotify desktop app, click a song, press Ctrl+A and Ctrl+C, then choose **Add copied songs**.
-An Exportify CSV also has every song.
+A Spotify playlist comes in full, however long it is. `api/proxy.js` reads it the way Spotify's own web player does for
+visitors without an account, so it can stop working when Spotify changes that; a file still works then. The Windows app
+asks the web version's server too (`webServer` in `lib/providers/music_provider.dart`). `node test/live_spotify.mjs`
+checks it against Spotify itself.
 
 Songs that no source has stay with the playlist. Open it and choose **Retry Missing Tracks** to look for
 all of them again, or **Find them** to search for a match by hand.
@@ -188,7 +189,7 @@ A browser allows less than the apps do:
   **Retry Missing Tracks** in the playlist does that for all of them. If all of that fails, the video opens in YouTube's
   own player and the playlist goes on after it. It has to stay visible and may show ads. On a locked phone, where videos
   do not play, the song is skipped.
-- There are no own files, offline songs, equalizer or Spotify links. YouTube Music and Apple Music links and playlist files do work.
+- There are no own files, offline songs or equalizer.
 - The first 15 songs of an open list are looked up ahead, so that a tap does not wait for a search. What was found is
   kept in the browser. The next song loads while the current one plays, in a second player, because an iPhone in the
   pocket lets a website fetch nothing between two songs (`web/decks.js`). In Safari, SoundCloud's songs come straight

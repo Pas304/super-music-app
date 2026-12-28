@@ -5,6 +5,7 @@
 //   /api/proxy?music=<query>            songs on YouTube Music
 //   /api/proxy?youtube=<playlist id>    a public YouTube playlist; &more=<token> for its next page
 //   /api/proxy?apple=us/album/<id>      a public Apple Music playlist or album
+//   /api/proxy?spotify=playlist/<id>    every song of a public Spotify playlist or album
 //   /api/proxy?deezer=artist/1/top      Deezer's public catalogue
 //   /api/proxy?lyrics=lrclib/search     lyrics from LRCLIB, NetEase or lyrics.ovh
 // It fetches nothing else, so that it cannot be used to reach other sites.
@@ -12,6 +13,10 @@ const API = 'https://api-v2.soundcloud.com/';
 const PATHS = /^(search\/tracks|tracks\/\d+(\/related)?)$/;
 const DEEZER = /^(search(\/artist)?|artist\/\d+\/(top|albums)|album\/\d+\/tracks)$/;
 const APPLE = /^[a-z]{2}\/(playlist|album)\/(pl\.[\w-]+|\d+)$/;
+const SPOTIFY = /^(playlist|album)\/\w{22}$/;
+// Names of the questions that Spotify's own web player asks.
+const SPOTIFY_ALBUM = '25c414874df3152467af0bd43ca50325aeadd4b27b4e6f0b87f7c056a9536b92';
+const SPOTIFY_TRACKS = '383de00240775c39a6afe0b1055dc562b2a3930894201f9762f3fc32a74971c7';
 const LYRICS = {
   'lrclib/get': 'https://lrclib.net/api/get',
   'lrclib/search': 'https://lrclib.net/api/search',
@@ -251,6 +256,135 @@ async function readApple(path) {
   return JSON.parse(data[1]);
 }
 
+/** What Spotify's page for embedding shows to anyone, and the visitor's token that comes with it. */
+async function openSpotify(path) {
+  const page = await (await get(`https://open.spotify.com/embed/${path}`)).text();
+  const data = page.match(/<script id="__NEXT_DATA__"[^>]*>(.*?)<\/script>/s);
+  if (!data) throw new HttpError(502, 'Spotify changed its page');
+  const state = JSON.parse(data[1]).props?.pageProps?.state;
+  if (!state?.data?.entity) throw new HttpError(404, 'Spotify does not show this publicly');
+  return { entity: state.data.entity, token: state.settings?.session?.accessToken };
+}
+
+/** Runs `work` on every item, a few at a time. */
+async function eachOf(items, workers, work) {
+  const rest = [...items];
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (rest.length) await work(rest.shift());
+  }));
+}
+
+/**
+ * All songs of a playlist or album. The page lists 100 of a playlist; its token
+ * gives the addresses of all of them, and what they are in groups of 50.
+ */
+async function readSpotify(path) {
+  if (!SPOTIFY.test(path)) throw new HttpError(400, 'unknown request');
+  const { entity, token } = await openSpotify(path);
+  const headers = { Authorization: `Bearer ${token}` };
+  const ask = async (operationName, sha256Hash, variables) => {
+    const query = new URLSearchParams({
+      operationName,
+      variables: JSON.stringify(variables),
+      extensions: JSON.stringify({ persistedQuery: { version: 1, sha256Hash } }),
+    });
+    const answer = await (await get(`https://api-partner.spotify.com/pathfinder/v1/query?${query}`, headers)).json();
+    if (!answer.data) throw new HttpError(502, 'Spotify changed its web player');
+    return answer.data;
+  };
+  const picture = (sources) =>
+    [...(sources ?? [])].sort((a, b) => (b.width ?? 0) - (a.width ?? 0))[0]?.url ?? null;
+  const cover = picture(entity.coverArt?.sources);
+  const [kind, id] = path.split('/');
+  const songs = new Map();
+  for (const row of entity.trackList ?? []) {
+    if (row.entityType === 'episode') continue;
+    songs.set(row.uri, {
+      title: row.title,
+      artist: row.subtitle?.replaceAll('\u00a0', ' ') ?? '',
+      album: kind === 'album' ? entity.name : null,
+      durationMs: row.duration || null,
+      artworkUrl: kind === 'album' ? cover : null,
+    });
+  }
+
+  let uris = [];
+  try {
+    if (kind === 'playlist') {
+      const list = await (await get(`https://spclient.wg.spotify.com/playlist/v2/playlist/${id}?format=json`, headers)).json();
+      uris = list.contents.items.map((item) => item.uri);
+    } else {
+      for (let total = 1; uris.length < total; ) {
+        const variables = { uri: `spotify:album:${id}`, locale: '', offset: uris.length, limit: 300 };
+        const { tracksV2 } = (await ask('queryAlbum', SPOTIFY_ALBUM, variables)).albumUnion;
+        if (!tracksV2.items.length) break;
+        uris.push(...tracksV2.items.map((item) => item.track.uri));
+        total = tracksV2.totalCount;
+      }
+    }
+  } catch (error) {
+    // Fewer than 100 are all of them. More of them must not get lost unnoticed.
+    if (songs.size >= 100) throw error;
+    uris = [...songs.keys()];
+  }
+  uris = [...new Set(uris)].filter((uri) => /^spotify:(track|local):/.test(uri));
+
+  for (const uri of uris) {
+    if (!uri.startsWith('spotify:local:')) continue;
+    // A file of the playlist's owner: spotify:local:<artist>:<album>:<title>:<seconds>
+    const [artist, album, title, seconds] = uri.split(':').slice(2).map((part) => {
+      const text = part.replaceAll('+', ' ');
+      try {
+        return decodeURIComponent(text);
+      } catch {
+        return text;
+      }
+    });
+    songs.set(uri, { title, artist, album: album || null, durationMs: seconds * 1000 || null, artworkUrl: null });
+  }
+  const groups = [];
+  const tracks = uris.filter((uri) => uri.startsWith('spotify:track:'));
+  for (let i = 0; i < tracks.length; i += 50) groups.push(tracks.slice(i, i + 50));
+  const missing = [];
+  await eachOf(groups, 4, async (group) => {
+    const found = await ask('decorateContextTracks', SPOTIFY_TRACKS, { uris: group }).catch(() => null);
+    // They come in the order asked for; a song may have moved to a new address.
+    group.forEach((uri, i) => {
+      const track = found?.tracks?.[i];
+      if (track?.name) {
+        songs.set(uri, {
+          title: track.name,
+          artist: track.artists.items.map((a) => a.profile.name).join(', '),
+          album: track.albumOfTrack?.name ?? null,
+          durationMs: track.duration?.totalMilliseconds || null,
+          artworkUrl: picture(track.albumOfTrack?.coverArt?.sources),
+        });
+      } else if (!songs.has(uri)) missing.push(uri);
+    });
+  });
+  // Every song also has a page of its own. Slower, but it does not depend on the names above.
+  await eachOf(missing, 6, async (uri) => {
+    const { entity: track } = await openSpotify(`track/${uri.split(':')[2]}`).catch((error) => {
+      if (error.status === 404) return {};
+      throw error;
+    });
+    if (!track) return;
+    songs.set(uri, {
+      title: track.title,
+      artist: track.artists.map((a) => a.name).join(', '),
+      album: null,
+      durationMs: track.duration || null,
+      artworkUrl: null,
+    });
+  });
+  return {
+    name: entity.name,
+    artworkUrl: cover,
+    total: uris.length,
+    tracks: uris.map((uri) => songs.get(uri)).filter((song) => song?.title),
+  };
+}
+
 async function searchDeezer(path, query) {
   if (!DEEZER.test(path)) throw new HttpError(400, 'unknown request');
   return (await get(`https://api.deezer.com/${path}?${new URLSearchParams(query)}`)).json();
@@ -272,7 +406,7 @@ module.exports = async (req, res) => {
   if (req.method === 'OPTIONS') return res.writeHead(204).end();
   const { pathname, searchParams } = new URL(req.url, 'http://localhost');
   const query = Object.fromEntries(searchParams);
-  const { path, stream: id, hls = /^\/stream\/(\d+)\.m3u8$/.exec(pathname)?.[1], light, music, artists, about, youtube, more, apple, deezer, lyrics, ...rest } = query;
+  const { path, stream: id, hls = /^\/stream\/(\d+)\.m3u8$/.exec(pathname)?.[1], light, music, artists, about, youtube, more, apple, spotify, deezer, lyrics, ...rest } = query;
   try {
     if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'only GET is allowed');
     if (/^\d+$/.test(id ?? '')) return await stream(req, res, id, light === '1');
@@ -285,6 +419,9 @@ module.exports = async (req, res) => {
     else if (youtube || apple) {
       answer = await (youtube ? readYouTube(youtube, more) : readApple(apple));
       keep = 300; // People change their playlists.
+    } else if (spotify) {
+      answer = await readSpotify(spotify);
+      keep = 300;
     } else if (deezer) answer = await searchDeezer(deezer, rest);
     else if (lyrics) answer = await findLyrics(lyrics, rest);
     else if (PATHS.test(path ?? '')) {
