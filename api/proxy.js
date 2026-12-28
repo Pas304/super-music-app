@@ -2,12 +2,15 @@
 //   /api/proxy?path=search/tracks&q=…   the few API calls that the app makes
 //   /api/proxy?stream=<track id>        the audio, with byte ranges
 //   /api/proxy?music=<query>            songs on YouTube Music
+//   /api/proxy?youtube=<playlist id>    a public YouTube playlist; &more=<token> for its next page
+//   /api/proxy?apple=us/album/<id>      a public Apple Music playlist or album
 //   /api/proxy?deezer=artist/1/top      Deezer's public catalogue
 //   /api/proxy?lyrics=lrclib/search     lyrics from LRCLIB, NetEase or lyrics.ovh
 // It fetches nothing else, so that it cannot be used to reach other sites.
 const API = 'https://api-v2.soundcloud.com/';
 const PATHS = /^(search\/tracks|tracks\/\d+(\/related)?)$/;
 const DEEZER = /^(search(\/artist)?|artist\/\d+\/(top|albums)|album\/\d+\/tracks)$/;
+const APPLE = /^[a-z]{2}\/(playlist|album)\/(pl\.[\w-]+|\d+)$/;
 const LYRICS = {
   'lrclib/get': 'https://lrclib.net/api/get',
   'lrclib/search': 'https://lrclib.net/api/search',
@@ -200,14 +203,29 @@ async function stream(req, res, id, light) {
   res.end(body);
 }
 
-async function searchMusic(query) {
+async function askMusic(what, question) {
   const body = JSON.stringify({
     context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20240101.01.00', hl: 'en' } },
-    query,
-    params: 'EgWKAQIIAWoKEAkQBRAKEAMQBA==', // Songs only.
+    ...question,
   });
-  const url = 'https://music.youtube.com/youtubei/v1/search?prettyPrint=false';
+  const url = `https://music.youtube.com/youtubei/v1/${what}?prettyPrint=false`;
   return (await get(url, { 'Content-Type': 'application/json' }, { method: 'POST', body })).json();
+}
+
+const searchMusic = (query) =>
+  askMusic('search', { query, params: 'EgWKAQIIAWoKEAkQBRAKEAMQBA==' }); // Songs only.
+
+function readYouTube(list, more) {
+  if (!/^[\w-]+$/.test(list) || !/^[\w%=-]*$/.test(more ?? '')) throw new HttpError(400, 'unknown request');
+  return askMusic('browse', more ? { continuation: more } : { browseId: `VL${list}` });
+}
+
+async function readApple(path) {
+  if (!APPLE.test(path)) throw new HttpError(400, 'unknown request');
+  const page = await (await get(`https://music.apple.com/${path}`)).text();
+  const data = page.match(/<script[^>]*id="serialized-server-data"[^>]*>(.*?)<\/script>/s);
+  if (!data) throw new HttpError(502, 'Apple Music changed its page');
+  return JSON.parse(data[1]);
 }
 
 async function searchDeezer(path, query) {
@@ -230,14 +248,17 @@ module.exports = async (req, res) => {
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   if (req.method === 'OPTIONS') return res.writeHead(204).end();
   const query = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams);
-  const { path, stream: id, light, music, deezer, lyrics, ...rest } = query;
+  const { path, stream: id, light, music, youtube, more, apple, deezer, lyrics, ...rest } = query;
   try {
     if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'only GET is allowed');
     if (/^\d+$/.test(id ?? '')) return await stream(req, res, id, light === '1');
     let answer;
     let keep = 86400;
     if (music) answer = await searchMusic(music);
-    else if (deezer) answer = await searchDeezer(deezer, rest);
+    else if (youtube || apple) {
+      answer = await (youtube ? readYouTube(youtube, more) : readApple(apple));
+      keep = 300; // People change their playlists.
+    } else if (deezer) answer = await searchDeezer(deezer, rest);
     else if (lyrics) answer = await findLyrics(lyrics, rest);
     else if (PATHS.test(path ?? '')) {
       answer = await api(path, rest);

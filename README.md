@@ -59,9 +59,12 @@ It loads only the next song ahead and never fetches a song twice; a song you pic
 
 ## Import a playlist
 
-Playlists tab, **Import playlist**: paste a public Spotify playlist or album link (no login), or pick an
-Exportify CSV, a Spotify data export (JSON) or an M3U. Each song is matched by title, artist and length
+Playlists tab, **Import playlist**: paste the link of a public playlist or album from Spotify, YouTube (Music) or
+Apple Music (no login), or pick an Exportify CSV, a Spotify data export (JSON) or an M3U. Each song is matched by title, artist and length
 on the sources you have switched on.
+
+Many YouTube playlists hold music videos, which can be longer than the song. The import looks up the length of the
+official release first, so that it finds the studio recording.
 
 Spotify's public page lists at most 100 songs. For a longer playlist the import window shows what to do:
 open it in the Spotify desktop app, click a song, press Ctrl+A and Ctrl+C, then choose **Add copied songs**.
@@ -135,7 +138,7 @@ choose Share > "Add to Home Screen" to get a full-screen app with its own icon.
 
 A browser allows less than the apps do:
 
-- SoundCloud and Audius songs play. SoundCloud, YouTube Music's search and Deezer refuse requests from other websites,
+- SoundCloud and Audius songs play. SoundCloud, YouTube Music, Apple Music's pages and Deezer refuse requests from other websites,
   so they go through `api/proxy.js`, which Vercel runs. Anyone who knows the address can use it, and what it passes on counts towards your Vercel limits.
 - Songs from YouTube play through the public Piped and Invidious servers, which often refuse. The app asks them for the
   next song while the current one plays. Your own server can be set in Settings; it needs HTTPS and has to allow other
@@ -143,7 +146,7 @@ A browser allows less than the apps do:
   **Retry Missing Tracks** in the playlist does that for all of them. If all of that fails, the video opens in YouTube's
   own player and the playlist goes on after it. It has to stay visible and may show ads. On a locked phone, where videos
   do not play, the song is skipped.
-- There are no own files, offline songs, equalizer or Spotify links. Playlist files do work.
+- There are no own files, offline songs, equalizer or Spotify links. YouTube Music and Apple Music links and playlist files do work.
 - Safari may delete what a website saved if you do not open it for a week. Sign in, so that your library is in the cloud.
 
 To try it here: `flutter run -d chrome` (without SoundCloud, which needs `vercel dev`). The proxy's test is

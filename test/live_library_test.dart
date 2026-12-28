@@ -15,6 +15,7 @@ import 'package:super_music_app/providers/invidious_piped_provider.dart';
 import 'package:super_music_app/providers/local_provider.dart';
 import 'package:super_music_app/providers/music_provider.dart';
 import 'package:super_music_app/providers/playlist_import.dart';
+import 'package:super_music_app/providers/playlist_links.dart';
 import 'package:super_music_app/providers/soundcloud_provider.dart';
 import 'package:super_music_app/theme/app_theme.dart';
 
@@ -25,10 +26,93 @@ import 'package:super_music_app/theme/app_theme.dart';
 const live = bool.fromEnvironment('LIVE');
 const library = String.fromEnvironment('DB');
 
+AppController openApp(MusicDatabase db, http.Client client) {
+  final providers = ProviderRegistry()
+    ..register(SoundCloudProvider(client: client))
+    ..register(AudiusProvider(client: client))
+    ..register(InvidiousPipedProvider(client: client));
+  return AppController(
+    db: db,
+    providers: providers,
+    local: LocalProvider(db, root: '', artDir: ''),
+    player: PlayerHandler(
+      providers,
+      db,
+      cacheDir: Directory.systemTemp.path,
+      artUri: (_) => null,
+    ),
+    lyrics: LyricsService(db, client: client),
+    covers: CoverArt(db, client: client),
+    builtInThemes: [
+      AppTheme.parse(File('themes/midnight.json').readAsStringSync()),
+    ],
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   // Undoes the test binding's fake network, which answers 400 to everything.
   setUp(() => HttpOverrides.global = null);
+
+  for (final (link, count) in const [
+    // A user's list of music videos, an album, and two more than a page long.
+    (
+      'https://music.youtube.com/playlist?list=PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj',
+      150,
+    ),
+    (
+      'https://music.youtube.com/playlist?list=OLAK5uy_lYdwxvfKoDIiUba2_Dh1Pc-zOLLANCwKY',
+      13,
+    ),
+    (
+      'https://music.apple.com/us/playlist/x/pl.c125e4b2998a4015abbe6b9ae90d5479',
+      200,
+    ),
+    ('https://music.apple.com/us/album/merry-christmas/585972750', 10),
+  ]) {
+    test(
+      'imports $link',
+      () async {
+        final db = await MusicDatabase.open(
+          databaseFactoryFfiNoIsolate,
+          inMemoryDatabasePath,
+        );
+        final client = http.Client();
+        final app = openApp(db, client);
+        final list = await fetchPlaylist(link, client: client);
+        print(
+          '${list.name}: ${list.songs.length}, ${list.videos.length} videos',
+        );
+        expect(list.songs.length, greaterThanOrEqualTo(count));
+        expect(list.isPartial, isFalse);
+        expect(list.art, startsWith('https://'));
+        expect(list.songs.where((s) => s.duration == null), isEmpty);
+        final result = await app.importPlaylist(
+          ImportedPlaylist(
+            list.name,
+            list.songs.take(10).toList(),
+            art: list.art,
+            arts: list.arts.take(10).toList(),
+            videos: {...list.videos.where((i) => i < 10)},
+          ),
+          onProgress: (_, _) {},
+          cancelled: () => false,
+        );
+        for (final track in await db.playlistTracks(result.id!)) {
+          print(
+            '  ${track.title} - ${track.artist} | ${track.providerId} '
+            '${track.duration} | ${track.art}',
+          );
+        }
+        print('  missing: ${await db.missingSongs(result.id!)}');
+        expect(result.found, greaterThanOrEqualTo(8));
+        client.close();
+        await db.close();
+      },
+      skip: live ? false : 'asks real services',
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
 
   test(
     'every song is the right one and has lyrics',
@@ -38,27 +122,8 @@ void main() {
         library.isEmpty ? inMemoryDatabasePath : library,
       );
       final client = http.Client();
-      final providers = ProviderRegistry()
-        ..register(SoundCloudProvider(client: client))
-        ..register(AudiusProvider(client: client))
-        ..register(InvidiousPipedProvider(client: client));
-      final service = LyricsService(db, client: client);
-      final app = AppController(
-        db: db,
-        providers: providers,
-        local: LocalProvider(db, root: '', artDir: ''),
-        player: PlayerHandler(
-          providers,
-          db,
-          cacheDir: Directory.systemTemp.path,
-          artUri: (_) => null,
-        ),
-        lyrics: service,
-        covers: CoverArt(db, client: client),
-        builtInThemes: [
-          AppTheme.parse(File('themes/midnight.json').readAsStringSync()),
-        ],
-      );
+      final app = openApp(db, client);
+      final AppController(:providers, lyrics: service) = app;
       final songs = <ImportedSong>[
         for (final (title, artist, seconds) in const [
           ('Teeth (Interlude)', 'XXXTENTACION', 143),

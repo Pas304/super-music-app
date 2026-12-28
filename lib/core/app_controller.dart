@@ -563,6 +563,65 @@ class AppController extends ChangeNotifier {
     return null;
   }
 
+  /// Finds the songs of [playlist] and saves it. The id is null if no source has
+  /// any of them, or if [cancelled].
+  Future<({int? id, int found})> importPlaylist(
+    ImportedPlaylist playlist, {
+    required void Function(int done, ImportedSong song) onProgress,
+    required bool Function() cancelled,
+  }) async {
+    final songs = [...playlist.songs];
+    final releases = <int, Release>{};
+    // A video's length includes intros; the album's is the right one.
+    final videos = playlist.videos.iterator;
+    Future<void> work() async {
+      while (!cancelled() && videos.moveNext()) {
+        final i = videos.current;
+        final (:title, :artist, duration: _) = songs[i];
+        onProgress(0, songs[i]);
+        final release = await covers
+            .find((title: title, artist: artist, duration: null))
+            .then<Release?>((r) => r, onError: (_) => null);
+        if (release == null) continue;
+        releases[i] = release;
+        songs[i] = (
+          title: title,
+          artist: artist,
+          duration: release.duration ?? songs[i].duration,
+        );
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 4; i++) work()]);
+    final tracks = await matchSongs(
+      providers,
+      songs,
+      onProgress: onProgress,
+      cancelled: cancelled,
+    );
+    final found = tracks.nonNulls.length;
+    if (cancelled() || found == 0) return (id: null, found: 0);
+    for (final (i, art) in playlist.arts.indexed) {
+      if (tracks[i] case final track?
+          when art != null && track.providerId != 'local') {
+        tracks[i] = Track.fromRow({...track.toRow(), 'art': art});
+      }
+    }
+    final id = await db.importPlaylist(
+      playlist.name,
+      songs,
+      tracks,
+      art: playlist.art,
+    );
+    for (final MapEntry(key: i, value: release) in releases.entries) {
+      if (tracks[i] case final track? when track.providerId != 'local') {
+        await covers.save(track.id, release);
+      }
+    }
+    await refreshPlaylists();
+    return (id: id, found: found);
+  }
+
   /// The songs of a catalogue that a source has, under their official covers.
   Future<List<Track>> playable(List<CatalogSong> songs) async {
     final found = await matchSongs(

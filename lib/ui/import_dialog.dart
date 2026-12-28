@@ -6,6 +6,7 @@ import '../core/app_controller.dart';
 import '../core/models.dart';
 import '../providers/cover_art.dart';
 import '../providers/playlist_import.dart';
+import '../providers/playlist_links.dart';
 import 'missing_songs.dart';
 
 class ImportDialog extends StatefulWidget {
@@ -101,9 +102,8 @@ class _ImportDialogState extends State<ImportDialog> {
       _error = null;
     });
     try {
-      final tracks = await matchSongs(
-        app.providers,
-        playlist.songs,
+      final result = await app.importPlaylist(
+        playlist,
         cancelled: () => !mounted,
         onProgress: (done, song) {
           if (!mounted) return;
@@ -114,17 +114,10 @@ class _ImportDialogState extends State<ImportDialog> {
         },
       );
       if (!mounted) return; // Cancelled: nothing is saved.
-      if (tracks.nonNulls.isNotEmpty) {
-        _saved = await app.db.importPlaylist(
-          playlist.name,
-          playlist.songs,
-          tracks,
-          art: playlist.art,
-        );
-        await app.refreshPlaylists();
-      }
-      if (!mounted) return;
-      setState(() => _found = tracks.nonNulls.length);
+      setState(() {
+        _saved = result.id;
+        _found = result.found;
+      });
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -201,7 +194,7 @@ class _ImportDialogState extends State<ImportDialog> {
       children: [
         const TabBar(
           tabs: [
-            Tab(text: 'Spotify link'),
+            Tab(text: 'Playlist link'),
             Tab(text: 'CSV / JSON file'),
           ],
         ),
@@ -218,7 +211,7 @@ class _ImportDialogState extends State<ImportDialog> {
                     keyboardType: TextInputType.url,
                     decoration: const InputDecoration(
                       labelText: 'Public playlist or album link',
-                      hintText: 'https://open.spotify.com/playlist/…',
+                      hintText: 'Spotify, YouTube Music or Apple Music',
                       border: OutlineInputBorder(),
                     ),
                     onSubmitted: (_) => _loading ? null : _fetch(),
@@ -252,7 +245,7 @@ class _ImportDialogState extends State<ImportDialog> {
     ),
   );
 
-  void _fetch() => _read(() async => [await fetchSpotify(_link.text)]);
+  void _fetch() => _read(() async => [await fetchPlaylist(_link.text)]);
 
   Widget _preview(ImportedPlaylist playlist) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -296,7 +289,10 @@ class _ImportDialogState extends State<ImportDialog> {
           ),
         ],
       ),
-      if (playlist.isPartial) ...[
+      if (playlist.isPartial && playlist.spotifyIds.isEmpty) ...[
+        const SizedBox(height: 16),
+        const Text('Apple Music\'s public page does not list the rest.'),
+      ] else if (playlist.isPartial) ...[
         const SizedBox(height: 16),
         const Text(
           'Spotify\'s public page stops at 100 songs. To get the rest:\n'

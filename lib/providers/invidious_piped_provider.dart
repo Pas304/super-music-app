@@ -119,13 +119,7 @@ class InvidiousPipedProvider
           'prettyPrint': 'false',
         }),
         body: {
-          'context': {
-            'client': {
-              'clientName': 'WEB_REMIX',
-              'clientVersion': '1.20240101.01.00',
-              'hl': 'en',
-            },
-          },
+          'context': musicContext,
           'query': query,
           'params': 'EgWKAQIIAWoKEAkQBRAKEAMQBA==',
         },
@@ -409,6 +403,15 @@ class InvidiousPipedProvider
     ),
   );
 }
+
+/// Says to YouTube Music which kind of answer is wanted.
+const musicContext = {
+  'client': {
+    'clientName': 'WEB_REMIX',
+    'clientVersion': '1.20240101.01.00',
+    'hl': 'en',
+  },
+};
 
 /// The songs in an answer of YouTube Music's search.
 List<Track> parseMusicSongs(Object? json) {

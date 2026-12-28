@@ -13,6 +13,8 @@ class ImportedPlaylist {
     this.name,
     this.songs, {
     this.art,
+    this.arts = const [],
+    this.videos = const {},
     this.spotifyIds = const [],
     this.total,
   });
@@ -21,10 +23,16 @@ class ImportedPlaylist {
   final List<ImportedSong> songs;
   final String? art;
 
+  /// The official covers, if known. Lines up with [songs], or is empty.
+  final List<String?> arts;
+
+  /// Which of [songs] are videos, whose length may not be the song's.
+  final Set<int> videos;
+
   /// Lines up with [songs] when they came from a Spotify link.
   final List<String> spotifyIds;
 
-  /// How many songs Spotify says it has, if that is more than it listed.
+  /// How many songs the service says it has, if that is more than it listed.
   final int? total;
 
   bool get isPartial => total != null && songs.length < total!;

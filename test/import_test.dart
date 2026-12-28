@@ -9,6 +9,7 @@ import 'package:super_music_app/core/models.dart';
 import 'package:super_music_app/providers/invidious_piped_provider.dart';
 import 'package:super_music_app/providers/music_provider.dart';
 import 'package:super_music_app/providers/playlist_import.dart';
+import 'package:super_music_app/providers/playlist_links.dart';
 
 const id = '37i9dQZF1DXcBWIGoYBM5M';
 
@@ -104,6 +105,215 @@ void main() {
         client: MockClient((_) async => page({'status': 404})),
       ),
       throwsA(isA<ProviderException>()),
+    );
+  });
+
+  test('YouTube: link forms, pages, videos and private playlists', () async {
+    const list = 'PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj';
+    Map text(String text, {bool linked = false}) => {
+      'text': {
+        'runs': [
+          {'text': text, if (linked) 'navigationEndpoint': {}},
+        ],
+      },
+    };
+    Map row(String title, String artist, String time, String type) => {
+      'musicResponsiveListItemRenderer': {
+        'thumbnail': {
+          'thumbnails': [
+            {'url': 'https://img/small'},
+            {'url': 'https://img/$title'},
+          ],
+        },
+        'flexColumns': [text(title), text(artist, linked: true)],
+        'fixedColumns': [text(time)],
+        'menu': {'musicVideoType': 'MUSIC_VIDEO_TYPE_$type'},
+      },
+    };
+    final asked = <Map>[];
+    final client = MockClient((request) async {
+      expect(
+        '${request.url}',
+        contains('music.youtube.com/youtubei/v1/browse'),
+      );
+      final body = jsonDecode(request.body) as Map;
+      asked.add(body);
+      if (body['browseId'] == 'VLPLprivate') return http.Response('{}', 200);
+      if (body['browseId'] == 'VLOLAK5uy_1') {
+        final first = row('One', 'X', '1:00', 'ATV');
+        final cells = first['musicResponsiveListItemRenderer'] as Map;
+        (cells['flexColumns'] as List).add(text('The album'));
+        return http.Response(
+          jsonEncode({
+            'musicPlaylistShelfRenderer': {
+              'contents': [first],
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode(
+            body['continuation'] == 'next'
+                ? {
+                    'items': [row('Last', 'Z', '1:02:03', 'ATV')],
+                  }
+                : {
+                    'header': {
+                      'musicResponsiveHeaderRenderer': {
+                        'title': text('Été')['text'],
+                        'thumbnail': {
+                          'thumbnails': [
+                            {'url': 'https://img/list'},
+                          ],
+                        },
+                      },
+                    },
+                    'musicPlaylistShelfRenderer': {
+                      'contents': [
+                        row('Studio', 'X', '3:44', 'ATV'),
+                        row('Clip (Official Video)', 'Y', '4:13', 'OMV'),
+                        row('W - Fan upload', 'Someone', '2:00', 'UGC'),
+                        row('Talk', 'P', '59:00', 'PODCAST_EPISODE'),
+                        {
+                          'continuationItemRenderer': {'token': 'next'},
+                        },
+                      ],
+                    },
+                    'suggestions': [row('Not in it', 'Q', '3:00', 'ATV')],
+                  },
+          ),
+        ),
+        200,
+      );
+    });
+    for (final link in [
+      'https://music.youtube.com/playlist?list=$list&si=abc',
+      'https://www.youtube.com/watch?v=aAkMkVFwAoo&list=$list',
+      ' youtu.be/aAkMkVFwAoo?list=$list',
+      'https://music.youtube.com/browse/VL$list',
+    ]) {
+      asked.clear();
+      final playlist = await fetchPlaylist(link, client: client);
+      expect(asked.map((b) => b['browseId'] ?? b['continuation']), [
+        'VL$list', 'next', //
+      ]);
+      expect((playlist.name, playlist.art), ('Été', 'https://img/list'));
+      expect(playlist.songs, [
+        song('Studio', 'X', 224),
+        song('Clip', 'Y', 253),
+        song('Fan upload', 'W', 120),
+        song('Last', 'Z', 3723),
+      ]);
+      expect(playlist.videos, {1, 2});
+      expect(playlist.arts, [
+        'https://img/Studio', null, null, 'https://img/Last', //
+      ]);
+      expect(playlist.isPartial, isFalse);
+    }
+    final album = await fetchPlaylist(
+      'music.youtube.com/playlist?list=OLAK5uy_1',
+      client: client,
+    );
+    expect((album.name, album.art), ('The album', 'https://img/One'));
+    expect(album.songs, [song('One', 'X', 60)]);
+    await expectLater(
+      fetchPlaylist('youtube.com/playlist?list=PLprivate', client: client),
+      throwsA(isA<ProviderException>()),
+    );
+    for (final link in ['', 'https://youtu.be/aAkMkVFwAoo', 'example.com']) {
+      expect(fetchPlaylist(link, client: client), throwsFormatException);
+    }
+  });
+
+  test('Apple Music: playlists, albums and private ones', () async {
+    Map art(String name) => {
+      'dictionary': {'url': 'https://img/$name/{w}x{h}bb.{f}'},
+    };
+    final asked = <String>[];
+    final client = MockClient((request) async {
+      asked.add(request.url.path);
+      if (request.url.path.endsWith('private')) return http.Response('', 404);
+      final data = jsonEncode({
+        'data': [
+          {
+            'data': {
+              'sections': [
+                {
+                  'itemKind': 'containerDetailHeaderLockup',
+                  'items': [
+                    {'title': 'Été', 'trackCount': 3, 'artwork': art('list')},
+                  ],
+                },
+                {
+                  'itemKind': 'trackLockup',
+                  'items': [
+                    {
+                      'title': 'A',
+                      'artistName': 'X & Y',
+                      'duration': 198840,
+                      'artwork': art('a'),
+                    },
+                    {'title': 'B', 'artistName': 'Z'},
+                  ],
+                },
+                {
+                  'itemKind': 'squareLockup',
+                  'items': [
+                    {'title': 'Another album'},
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      });
+      return http.Response.bytes(
+        utf8.encode(
+          '<script type="application/json" id="serialized-server-data">'
+          '$data</script>',
+        ),
+        200,
+      );
+    });
+    for (final (link, path) in [
+      (
+        'https://music.apple.com/fr/playlist/tubes-du-moment/pl.f4d1-6f?l=en',
+        '/fr/playlist/pl.f4d1-6f',
+      ),
+      ('music.apple.com/playlist/pl.u-abc', '/us/playlist/pl.u-abc'),
+      (
+        'https://music.apple.com/us/album/merry-christmas/585972750?i=5859',
+        '/us/album/585972750',
+      ),
+    ]) {
+      final playlist = await fetchPlaylist(link, client: client);
+      expect(asked.last, path);
+      expect(
+        (playlist.name, playlist.art),
+        (
+          'Été', 'https://img/list/600x600bb.jpg', //
+        ),
+      );
+      expect(playlist.songs, [
+        (
+          title: 'A',
+          artist: 'X & Y',
+          duration: const Duration(milliseconds: 198840),
+        ),
+        song('B', 'Z'),
+      ]);
+      expect(playlist.arts, [
+        'https://img/a/600x600bb.jpg', 'https://img/list/600x600bb.jpg', //
+      ]);
+      expect(playlist.isPartial, isTrue);
+    }
+    await expectLater(
+      fetchPlaylist('music.apple.com/us/playlist/pl.private', client: client),
+      throwsA(
+        isA<ProviderException>().having((e) => '$e', '', contains('public')),
+      ),
     );
   });
 

@@ -70,6 +70,9 @@ test('relays only the catalogue lookups that the app makes', async (t) => {
     const url = new URL(input);
     if (url.hostname === '127.0.0.1') return real(input, init);
     asked.push([init.method ?? 'GET', url.hostname + url.pathname + url.search, init.body]);
+    if (url.hostname === 'music.apple.com') {
+      return new Response('<p><script type="application/json" id="serialized-server-data">{"data":[1]}</script>');
+    }
     return Response.json(url.pathname.endsWith('/top') ? { error: { code: 4 } } : { data: [] });
   };
   const server = http.createServer(proxy).listen(0, '127.0.0.1');
@@ -87,6 +90,19 @@ test('relays only the catalogue lookups that the app makes', async (t) => {
   await ask('music=loser');
   assert.equal(asked[2][0], 'POST');
   assert.equal(JSON.parse(asked[2][2]).query, 'loser');
+
+  const before = asked.length;
+  assert.equal((await ask('youtube=PL-1_a')).headers.get('cache-control'), 's-maxage=300');
+  assert.equal(asked.at(-1)[1], 'music.youtube.com/youtubei/v1/browse?prettyPrint=false');
+  assert.equal(JSON.parse(asked.at(-1)[2]).browseId, 'VLPL-1_a');
+  await ask('youtube=PL-1_a&more=4qmF%253D');
+  assert.equal(JSON.parse(asked.at(-1)[2]).continuation, '4qmF%3D');
+  assert.deepEqual(await (await ask('apple=us/playlist/pl.u-1a')).json(), { data: [1] });
+  assert.equal(asked.at(-1)[1], 'music.apple.com/us/playlist/pl.u-1a');
+  for (const bad of ['youtube=a/b', 'youtube=a&more=%22', 'apple=us/artist/1', 'apple=us/album/../1', 'apple=//example.com']) {
+    assert.equal((await ask(bad)).status, 400, bad);
+  }
+  assert.equal(asked.splice(before).length, 3);
   for (const path of ['user/me', 'artist/1/../../user/me', '//example.com/search']) {
     assert.equal((await ask(`deezer=${encodeURIComponent(path)}`)).status, 400);
   }

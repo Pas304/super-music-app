@@ -242,9 +242,9 @@ void main() {
         await tap('Import playlist');
         await tap('CSV / JSON file');
         expect(find.text('Choose file'), findsOneWidget);
-        await tap('Spotify link');
+        await tap('Playlist link');
         await tap('Find playlist');
-        expect(find.textContaining('Paste a link like'), findsOneWidget);
+        expect(find.textContaining('Paste a link to a public'), findsOneWidget);
         await tester.enterText(
           find.byType(TextField).last,
           'https://open.spotify.com/playlist/$big',
