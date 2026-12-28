@@ -195,7 +195,10 @@ const firstMatch = (services, samples, tried) =>
   ).catch(() => null);
 
 async function recognize(file, last) {
-  const samples = await toSamples(file);
+  let samples = await toSamples(file);
+  // A whole video that the app could not read: only its middle.
+  const spare = samples.length - RATE * 15;
+  if (spare > 0) samples = samples.slice(spare >> 1, (spare >> 1) + RATE * 6);
   // Without automatic gain, a microphone may be very quiet.
   if (!samples.some((s) => Math.abs(s) > 30)) return { song: null, silent: true, tried: [] };
   const { ACRCLOUD_HOST, ACRCLOUD_ACCESS_KEY, ACRCLOUD_ACCESS_SECRET, AUDD_TOKEN } = process.env;

@@ -226,6 +226,59 @@ Future<Answer> identify(
   return (song: null, silent: true, tried: const <String>[]); // Cancelled.
 }
 
+/// The loudest 6 seconds of [samples] and those in the middle, as files. The
+/// first may be a voice or a bang.
+List<Uint8List> excerpts(Float32List samples) {
+  const size = 6 * recordingRate;
+  double power(int from) {
+    var sum = 0.0;
+    for (var i = from; i < from + size; i++) {
+      sum += samples[i] * samples[i];
+    }
+    return sum;
+  }
+
+  final starts = <int>{0};
+  if (samples.length > size) {
+    final spare = samples.length - size;
+    var (loudest, most) = (0, -1.0);
+    // At most 60 places, as a video may be long.
+    for (var from = 0; from <= spare; from += max(recordingRate, spare ~/ 60)) {
+      final now = power(from);
+      if (now > most) (loudest, most) = (from, now);
+    }
+    starts
+      ..clear()
+      ..addAll([loudest, spare ~/ 2]);
+  }
+  return [
+    for (final from in starts)
+      (Microphone(recordingRate, words: () => '', stop: () {})..add(
+            Float32List.sublistView(
+              samples,
+              from,
+              min(from + size, samples.length),
+            ),
+          ))
+          .soFar(),
+  ];
+}
+
+/// Looks up [parts] of one recording, one by one until the song is found.
+Future<Answer> identifyParts(
+  List<Uint8List> parts, {
+  Future<Answer> Function(Uint8List recording, {required bool last}) ask =
+      recognize,
+}) async {
+  for (final part in parts.take(parts.length - 1)) {
+    final answer = await ask(part, last: false);
+    if (answer.song != null) return answer;
+  }
+  final answer = await ask(parts.last, last: true);
+  if (answer.silent) throw const ProviderException('it has no sound');
+  return answer;
+}
+
 /// How loud each of [count] pitches is in [samples], [rate] a second, low to high, from 0 to 1.
 List<double> loudness(Float32List samples, int rate, int count) => [
   for (var i = 0; i < count; i++)

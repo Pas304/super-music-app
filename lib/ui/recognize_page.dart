@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 
@@ -233,8 +234,30 @@ class _RecognizePageState extends State<RecognizePage> {
   FoundSong? _song;
   Future<Track?>? _track;
 
+  /// Whether the user left while a phone's browser listened.
+  bool _left = false;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onHide: () {
+        // Browsers on a computer go on listening.
+        if (kIsWeb &&
+            _microphone != null &&
+            defaultTargetPlatform != TargetPlatform.windows &&
+            defaultTargetPlatform != TargetPlatform.macOS &&
+            defaultTargetPlatform != TargetPlatform.linux) {
+          setState(() => _left = true);
+        }
+      },
+    );
+  }
+
   @override
   void dispose() {
+    _lifecycle.dispose();
     _microphone?.stop();
     _lyrics.dispose();
     super.dispose();
@@ -260,6 +283,7 @@ class _RecognizePageState extends State<RecognizePage> {
     bool over() => !mounted || run != _run;
     setState(() {
       _status = 'Listening…';
+      _left = false;
       _message = null;
       _song = null;
       _byLyrics = null;
@@ -311,6 +335,34 @@ class _RecognizePageState extends State<RecognizePage> {
       setState(() => _message = 'Not identified: ${describeError(error)}');
     } finally {
       if (!over()) setState(() => _status = _microphone = null);
+    }
+  }
+
+  Future<void> _pick() async {
+    final run = ++_run;
+    bool over() => !mounted || run != _run;
+    try {
+      final parts = await pickSound(
+        onPicked: () {
+          if (over()) return;
+          setState(() {
+            _status = 'Reading the sound…';
+            _message = _byLyrics = null;
+            _left = false;
+          });
+        },
+      );
+      if (over() || parts == null) return;
+      setState(() => _status = 'Matching acoustic fingerprint…');
+      final answer = await identifyParts(parts);
+      if (over()) return;
+      if (answer.song case final song?) return _show(song);
+      throw ProviderException(answer.tried.join(' · '));
+    } catch (error) {
+      if (over()) return;
+      setState(() => _message = 'Not identified: ${describeError(error)}');
+    } finally {
+      if (!over()) setState(() => _status = null);
     }
   }
 
@@ -409,6 +461,13 @@ class _RecognizePageState extends State<RecognizePage> {
       height: 96,
       child: switch (_microphone) {
         final microphone? => Center(child: _Spectrum(microphone)),
+        _ when kIsWeb && _status == null => Center(
+          child: OutlinedButton.icon(
+            icon: const Icon(Icons.video_library_outlined),
+            label: const Text('Identify from Video / Audio'),
+            onPressed: _pick,
+          ),
+        ),
         _ => null,
       },
     ),
@@ -421,6 +480,15 @@ class _RecognizePageState extends State<RecognizePage> {
             ?.copyWith(fontWeight: FontWeight.bold),
       ),
     ),
+    if (_left)
+      const Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+        child: Text(
+          'You left the app while it listened, and phones switch the microphone '
+          'off then. Keep it open, or save the video and pick it here.',
+          textAlign: TextAlign.center,
+        ),
+      ),
     if (_message case final message?)
       Padding(
         padding: const EdgeInsets.all(16),

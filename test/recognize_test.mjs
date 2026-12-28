@@ -104,6 +104,8 @@ test('without keys: Shazam from 2.5 seconds on, and AudD at the end', async (t) 
   assert.deepEqual((await send(wav(3), 'audio/wav')).tried, ['Shazam: no match']);
   assert.equal(JSON.parse(asked[0].body).signature.samplems, 3000);
   assert.deepEqual(asked.map((a) => a.host), ['amp.shazam.com']);
+  await send(wav(40), 'audio/wav');
+  assert.equal(JSON.parse(asked[1].body).signature.samplems, 6000);
   assert.equal((await send(wav(3), 'audio/wav', '?last=1')).song.title, 'C');
 
   // One that fails does not hide the other.

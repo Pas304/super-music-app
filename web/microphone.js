@@ -54,3 +54,37 @@ window.openMicrophone = async () => {
     },
   };
 };
+
+// Lets the user pick a video or sound. Gives null if they pick none, or else its
+// `samples`, 16000 a second, or the whole `file` if this browser cannot read it.
+window.pickSound = async (onPicked) => {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'video/*,audio/*';
+  input.hidden = true;
+  document.body.append(input); // Safari may forget one outside the page.
+  const file = await new Promise((done) => {
+    input.onchange = () => done(input.files[0]);
+    input.oncancel = () => done(null);
+    input.click();
+  });
+  input.remove();
+  if (!file) return null;
+  onPicked();
+  // All of it has to fit in a phone's memory.
+  if (file.size > 300 * 2 ** 20) throw 'it is larger than 300 MB, trim it first';
+  const bytes = await file.arrayBuffer();
+  try {
+    // This kind of context needs no tap, and converts to its own rate.
+    const sound = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(bytes);
+    const samples = new Float32Array(sound.length);
+    for (let c = 0; c < sound.numberOfChannels; c++) {
+      sound.getChannelData(c).forEach((v, i) => { samples[i] += v / sound.numberOfChannels; });
+    }
+    return { samples };
+  } catch {
+    // What the server takes; it can read some that a browser cannot.
+    if (file.size > 4 * 2 ** 20) throw 'this browser finds no sound in it that it can read';
+    return { file: new Uint8Array(await file.arrayBuffer()) };
+  }
+};

@@ -85,6 +85,10 @@ each time, so one song can count as up to five requests on your plan:
   `ACRCLOUD_ACCESS_KEY` and `ACRCLOUD_ACCESS_SECRET` of an Audio & Video Recognition project.
 - AudD: `AUDD_TOKEN`.
 
+On the web version, **Identify from Video / Audio** takes a file instead of the microphone, such as a video from the Photos
+of an iPhone. The browser reads its sound and sends only 6 seconds: the loudest, and if that is not known, the middle. If
+the browser cannot read it, a file of up to 4 MB is sent whole.
+
 Chrome and Edge also turn what they hear into text with their maker's service. If the sound matches nothing, the app
 shows songs with those words. Safari and the Windows app cannot do this; type some of the lyrics instead. The Windows app
 and the iPhone app use the function on the web version's server. Its address is in `lib/providers/recognizer.dart`.

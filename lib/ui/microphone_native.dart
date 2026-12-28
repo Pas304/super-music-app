@@ -46,3 +46,7 @@ Future<Microphone> openMicrophone() async {
     rethrow;
   }
 }
+
+/// Only browsers can: they read the sound of a video by themselves.
+Future<List<Uint8List>?> pickSound({required void Function() onPicked}) =>
+    throw UnsupportedError('pickSound');

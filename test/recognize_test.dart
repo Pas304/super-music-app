@@ -156,6 +156,37 @@ void main() {
     expect(loudness(Float32List(1024), 48000, 24), everyElement(0));
   });
 
+  test('the loudest and the middle part of a video are looked up', () async {
+    expect(excerpts(Float32List(16000)).single, hasLength(44 + 32000));
+    // 60 seconds, loud from 40 to 46.
+    final parts = excerpts(
+      Float32List.fromList([
+        for (var i = 0; i < 960000; i++)
+          i >= 640000 && i < 736000
+              ? 0.5
+              : i >= 432000 && i < 528000
+              ? 0.25
+              : 0,
+      ]),
+    );
+    int sample(Uint8List wav, int at) =>
+        ByteData.sublistView(wav).getInt16(at, Endian.little);
+    expect(parts.map((p) => p.length), [44 + 192000, 44 + 192000]);
+    for (final (part, level) in [(parts[0], 16384), (parts[1], 8192)]) {
+      expect(sample(part, 44), level);
+      expect(sample(part, part.length - 2), level);
+    }
+
+    final asked = <bool>[];
+    Future<Answer> ask(Uint8List part, {required bool last}) async {
+      asked.add(last);
+      return last ? (song: song, silent: false, tried: <String>[]) : nothing;
+    }
+
+    expect((await identifyParts(parts, ask: ask)).song, song);
+    expect(asked, [false, true]);
+  });
+
   test('answers of the recognition service', () async {
     final asked = <Uri>[];
     Future<Answer> ask(Object? answer, {bool last = false}) => recognize(
