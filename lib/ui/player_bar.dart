@@ -12,28 +12,17 @@ import 'now_playing.dart';
 import 'queue.dart';
 import 'track_list.dart';
 
-/// Not over YouTube's video, which has to stay visible, and gone once one opens.
-void openNowPlaying(BuildContext context) {
-  final video = AppScope.of(context).player.video;
-  if (video.value != null) return;
-  final navigator = Navigator.of(context);
-  void close() {
-    if (video.value != null) navigator.popUntil((route) => route.isFirst);
-  }
-
-  video.addListener(close);
-  unawaited(
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      clipBehavior: Clip.antiAlias,
-      constraints: const BoxConstraints(maxWidth: double.infinity),
-      builder: (_) =>
-          const FractionallySizedBox(heightFactor: 1, child: NowPlaying()),
-    ).whenComplete(() => video.removeListener(close)),
-  );
-}
+void openNowPlaying(BuildContext context) => unawaited(
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    clipBehavior: Clip.antiAlias,
+    constraints: const BoxConstraints(maxWidth: double.infinity),
+    builder: (_) =>
+        const FractionallySizedBox(heightFactor: 1, child: NowPlaying()),
+  ),
+);
 
 /// Rebuilds [builder] with the current track.
 class TrackBuilder extends StatelessWidget {
@@ -310,12 +299,7 @@ class PlayButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final handler = AppScope.of(context).player;
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        handler.starting,
-        handler.wanted,
-        handler.video,
-        handler.videoPlaying,
-      ]),
+      listenable: Listenable.merge([handler.starting, handler.wanted]),
       builder: (context, _) => StreamBuilder(
         stream: handler.player.playerStateStream,
         initialData: handler.player.playerState,
@@ -327,8 +311,6 @@ class PlayButton extends StatelessWidget {
               state.processingState == ProcessingState.completed;
           final playing = starting
               ? handler.wanted.value
-              : handler.video.value != null
-              ? handler.videoPlaying.value
               : state.playing && !done;
           final icon = Icon(
             playing ? Icons.pause_circle_filled : Icons.play_circle_fill,

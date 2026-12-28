@@ -15,7 +15,6 @@ import 'player_bar.dart';
 import 'playlists_page.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
-import 'video_panel.dart';
 
 const _destinations = [
   (icon: Icons.home, label: 'Home', page: HomePage()),
@@ -118,7 +117,6 @@ class _AppShellState extends State<AppShell> {
         bottomNavigationBar: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const VideoPanel(),
             const MiniPlayer(),
             NavigationBar(
               selectedIndex: _index,
@@ -170,10 +168,7 @@ class _AppShellState extends State<AppShell> {
           if (theme.sidebarOnRight) sidebar,
         ],
       ),
-      bottomNavigationBar: const Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [VideoPanel(), PlayerBar()],
-      ),
+      bottomNavigationBar: const PlayerBar(),
     );
   }
 }

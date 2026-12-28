@@ -98,8 +98,9 @@ bool isWrongLength(Duration? full, Duration? length) =>
 
 const userAgent = 'FlutterMusicPlayer/0.1';
 
-/// Whether YouTube's own player can take over where no server has a song.
-bool get hasYouTubePlayer =>
+/// Whether the player looks YouTube's songs up shortly before their turn, and
+/// asks the other sources if no server has them.
+bool get looksUpLate =>
     kIsWeb || defaultTargetPlatform == TargetPlatform.windows;
 
 /// Not in browsers: they send their own, and Safari and Firefox would first ask

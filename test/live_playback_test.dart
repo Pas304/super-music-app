@@ -94,8 +94,7 @@ void main() {
             client,
             uri,
           ).timeout(const Duration(seconds: 20));
-          final short =
-              (track.duration! - length).inSeconds.abs() > 5;
+          final short = (track.duration! - length).inSeconds.abs() > 5;
           if (short) clips.add('${track.title}: $length from ${track.id}');
           return '${track.providerId} $length';
         } catch (error) {
@@ -105,7 +104,7 @@ void main() {
         }
       }
 
-      // A browser plays the match, else another source, else YouTube's player.
+      // A browser plays the match, else another source.
       final withoutYouTube = ProviderRegistry()
         ..register(providers['soundcloud'])
         ..register(providers['audius']);
@@ -131,7 +130,7 @@ void main() {
         // ignore: avoid_print
         print(
           '${song.title} – ${song.artist} (${song.duration}): '
-          '${audio ?? "YouTube's own player, video ${found.uri} of ${found.duration}"}',
+          '${audio ?? "no sound right now, video ${found.uri} of ${found.duration}"}',
         );
         expect(isWrongLength(song.duration, found.duration), isFalse);
         if (audio == null) expect(found.providerId, 'invidious_piped');

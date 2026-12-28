@@ -18,8 +18,6 @@ import '../core/database.dart';
 import '../core/models.dart';
 import '../providers/music_provider.dart';
 import '../providers/soundcloud_provider.dart';
-import '../ui/youtube_windows.dart'
-    if (dart.library.js_interop) '../ui/youtube_web.dart';
 import 'equalizer.dart';
 import 'lazy_audio_source.dart';
 import 'segmented_audio.dart';
@@ -37,9 +35,11 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   }) {
     player.playbackEventStream.listen((_) => _broadcast(), onError: (_) {});
     player.playingStream.listen((_) => _broadcast());
+    starting.addListener(_broadcast);
+    wanted.addListener(_broadcast);
     player.errorStream.listen((e) {
       // Reported by playTracks if no other source has the song either.
-      if (_starting || video.value != null) return;
+      if (_starting) return;
       // Its address has expired since it was looked up, perhaps during a pause.
       if (_loadedTrack case final song?
           when browser && song.providerId != 'local' && song.id != _retried) {
@@ -58,16 +58,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
             : message,
       );
     });
-    video.addListener(() {
-      // Not left to the page, which a hidden browser tab does not redraw.
-      if (video.value == null) stopYouTube();
-      videoPlaying.value = false;
-      _show();
-    });
-    player.playingStream.listen((playing) {
-      if (playing) video.value = null;
-      _lookUpLate();
-    });
+    player.playingStream.listen((_) => _lookUpLate());
     player.sequenceStateStream.listen((_) {
       _show();
       _lookUpLate();
@@ -148,26 +139,11 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   String? from;
   bool _extending = false;
 
-  bool get _hasVideo => browser || hasYouTubePlayer;
-
-  /// The song that YouTube's own player shows; not on phones without a browser.
-  final video = ValueNotifier<Track?>(null);
-  final videoPlaying = ValueNotifier(false);
-
-  void videoEnded({bool failed = false}) {
-    if (failed) {
-      _errors.add('YouTube does not let ${video.value?.title} play here');
-    }
-    video.value = null;
-    _playBeside(1);
-  }
-
   /// What was picked last. It is not in the player while its address is looked
-  /// up, or while its video shows.
+  /// up.
   ({List<Track> tracks, int index, Future<List<Track>> Function()? more})?
   _picked;
-  bool get _outsideQueue =>
-      _starting || video.value != null || _resumeAt != null;
+  bool get _outsideQueue => _starting || _resumeAt != null;
 
   /// Where the song from the last visit goes on. Not loaded until then: a page
   /// may only start one after a tap.
@@ -231,7 +207,6 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Plays a song that is in the queue already.
   Future<void> playAt(int index) async {
     _dropPending();
-    video.value = null;
     await player.seek(Duration.zero, index: index);
     await play();
   }
@@ -279,7 +254,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     while (_toPrepare.isNotEmpty) {
       final track = _toPrepare.removeAt(0);
       if (track.providerId == 'local' || !_queueable(track)) continue;
-      if (streams[track.id] != null) continue;
+      if (streams[track.id] != null || _failed.contains(track.id)) continue;
       try {
         if (!browser && await _cachedFile(track) != null) continue;
         await _find(track);
@@ -290,9 +265,18 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     _working--;
   }
 
+  /// YouTube songs that no source had, so that the servers are not asked for
+  /// them all the time. A tap still does.
+  final _failed = <String>{};
+
   Future<FoundStream> _find(Track track) => _finding[track.id] ??= () async {
     try {
-      return streams[track.id] = await _lookUp(track);
+      final found = await _lookUp(track);
+      _failed.remove(track.id);
+      return streams[track.id] = found;
+    } catch (_) {
+      if (_isLate(track)) _failed.add(track.id);
+      rethrow;
     } finally {
       _finding.remove(track.id)?.ignore();
     }
@@ -313,7 +297,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       final other = await (findAhead ?? findElsewhere)
           ?.call(track)
           .timeout(const Duration(seconds: 12));
-      if (other == null) return _videoOnly();
+      if (other == null) rethrow;
       return streams[other.id] = await _address(other);
     }
   }
@@ -328,23 +312,6 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     }
     return (track: track, uri: uri, until: DateTime.now().add(lasts));
   }
-
-  static FoundStream _videoOnly() {
-    prepareYouTube();
-    // The servers may give audio again some day.
-    return (
-      track: null,
-      uri: null,
-      until: DateTime.now().add(const Duration(hours: 6)),
-    );
-  }
-
-  bool _isVideoOnly(Track track) =>
-      _isLate(track) &&
-      switch (streams[track.id]) {
-        null => false,
-        final found => found.track == null,
-      };
 
   /// While the address of the picked song is looked up.
   final starting = ValueNotifier(false);
@@ -394,10 +361,10 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   bool _queueable(Track track) => _providers.has(track.providerId);
 
   /// Browsers want every address up front, but those from YouTube expire. Often
-  /// there is none, and then the video has to take over before the engine skips
-  /// the song. So it waits in the queue as [_silence] until it is next.
+  /// there is none, and then another source has to be asked before the engine
+  /// skips the song. So it waits in the queue as [_silence] until it is next.
   bool _isLate(Track track) =>
-      _hasVideo && track.providerId == 'invidious_piped';
+      (browser || looksUpLate) && track.providerId == 'invidious_piped';
 
   /// Longer than a lookup takes. An iPhone only lets a locked page go on while
   /// something plays.
@@ -418,7 +385,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Gives the next song its address, or starts over at the current one if it
   /// still has none.
   void _lookUpLate() {
-    if (!_hasVideo || _starting || _shuffling) return;
+    if (_starting || _shuffling) return;
     if (_isSilence(_current)) {
       if (player.playing) _restart();
       return;
@@ -429,10 +396,10 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     if (!_isSilence(source)) return;
     // A locked phone skips it, so the next one that plays can load already.
     if (_locked &&
-        _isVideoOnly(source.tag as Track) &&
+        _failed.contains((source.tag as Track).id) &&
         player.sequence
             .skip(next + 1)
-            .any((source) => !_isVideoOnly(source.tag as Track))) {
+            .any((source) => !_failed.contains((source.tag as Track).id))) {
       unawaited(player.removeAudioSourceAt(next));
       return;
     }
@@ -446,7 +413,6 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       final track = source.tag as Track;
       // Now rather than at its turn, which would start with a pause.
       final playable = (streams[track.id] ?? await _find(track)).track;
-      if (playable == null) return _lookUpLate();
       final found = await _source(playable, selected: true);
       if (request != _request) return;
       final index = player.sequence.indexOf(source);
@@ -456,7 +422,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       final old = player.sequence.indexOf(source);
       if (old >= 0) await player.removeAudioSourceAt(old);
     } catch (_) {
-      // Its turn brings the other sources and YouTube's own player.
+      // Its turn is another try, unless the phone is locked.
+      if (_locked) _lookUpLate();
     }
   }
 
@@ -474,13 +441,53 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<Track?> _elsewhere(Track track) async =>
       findElsewhere?.call(track).timeout(const Duration(seconds: 12));
 
-  /// A locked phone does not play videos, and YouTube does not allow it in a
-  /// minimized window.
+  /// Whether the page is on a phone in the pocket, which lets it fetch little.
   static bool get _locked =>
-      (!kIsWeb ||
-          defaultTargetPlatform == TargetPlatform.iOS ||
+      (defaultTargetPlatform == TargetPlatform.iOS ||
           defaultTargetPlatform == TargetPlatform.android) &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.hidden;
+
+  /// How long the sources have to answer, and how long a song may take from the
+  /// tap until it plays.
+  static const _answerTime = Duration(seconds: 5);
+  static const _startTime = Duration(milliseconds: 7500);
+
+  /// Asks YouTube's servers and the other sources for [track] at once. The
+  /// first future is of the one that has it first, the second of the other one;
+  /// null stands for a source without it.
+  List<Future<Track?>> _race(Track track, void Function(Object) onError) {
+    Future<Track?> address(Future<Track?> song) async {
+      final found = await song;
+      if (found == null) return null;
+      final ready = await _address(found);
+      return (streams[found.id] = ready).track;
+    }
+
+    final places = [Completer<Track?>(), Completer<Track?>()];
+    var next = 0;
+    final racers = [
+      address(Future.value(track)).onError<Object>((error, _) {
+        onError(error);
+        return null;
+      }),
+      // Not kept in the library: the servers may only be slower this time.
+      address(Future(() => (findAhead ?? findElsewhere)?.call(track)))
+          .onError<Object>((_, _) => null),
+    ];
+    unawaited(
+      Future.wait([
+        for (final racer in racers)
+          racer.timeout(_answerTime, onTimeout: () => null).then((found) {
+            if (found != null) places[next++].complete(found);
+          }),
+      ]).then((_) {
+        for (final place in places.skip(next)) {
+          place.complete(null);
+        }
+      }),
+    );
+    return [for (final place in places) place.future];
+  }
 
   /// Starts at [index], or at the first song that can play here. With [more],
   /// the queue never ends: it is asked for songs near the end. The first song
@@ -504,7 +511,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final selected = tracks[index];
     _picked = (tracks: tracks, index: index, more: more);
     _starting = _wanted = true;
-    video.value = null;
+    final until = DateTime.now().add(_startTime);
     _show();
     // The old song stops at the tap, not when the new one is ready.
     // Waits either way: this may be called from within an event of the player.
@@ -513,38 +520,31 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     // Not twice, if it is being prepared right now.
     final known =
         streams[selected.id] ??
-        await _finding[selected.id]?.then<FoundStream?>(
-          (found) => found,
-          onError: (_) => null,
-        );
+        await _finding[selected.id]
+            ?.then<FoundStream?>((found) => found, onError: (_) => null)
+            .timeout(const Duration(seconds: 1), onTimeout: () => null);
     if (request != _request) return;
     final other = streams.replacement(selected.id);
-    final videoOnly = _isVideoOnly(selected);
-    // YouTube's servers often refuse, so the other sources are asked meanwhile.
-    final ahead = _isLate(selected) && known == null && other == null
-        ? (_elsewhere(selected)..ignore())
-        : null;
-    final attempts = [
-      () async => selected,
-      () => ahead ?? _elsewhere(selected),
-    ];
+    Object? problem;
+    late final race = _race(selected, (error) => problem ??= error);
+    final attempts = _isLate(selected) && known == null
+        ? [() => race.first, () => race.last]
+        : [() async => selected, () => _elsewhere(selected)];
     final order = [
       if (other != null) () async => other,
-      if (!videoOnly) ...(_queueable(selected) ? attempts : attempts.reversed),
+      ...(_queueable(selected) ? attempts : attempts.reversed),
     ];
-    Object? problem;
     try {
       for (final attempt in order) {
         try {
-          final track = await attempt();
+          final track = await attempt().timeout(
+            until.difference(DateTime.now()),
+          );
           if (request != _request) return;
-          if (track == null) {
-            if (_isLate(selected)) streams[selected.id] = _videoOnly();
-            continue;
-          }
+          if (track == null) continue;
           final queue = [...tracks]..[index] = track;
           try {
-            await _start(request, queue, index, more, at);
+            await _start(request, queue, index, more, at, until);
           } on PlayerException {
             final provider = _providers[track.providerId];
             if (provider is SoundCloudProvider && provider.playsHls) {
@@ -555,8 +555,15 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
             // What was found ahead is no good any more: once more from scratch.
             streams.remove(track.id);
             if (request != _request) return;
-            await _start(request, queue, index, more, at);
+            await _start(request, queue, index, more, at, until);
           }
+          // Next time at once, if the song's own source does not answer still.
+          if (_isLate(selected) && track != selected) {
+            if (streams[track.id] case final found?) {
+              streams[selected.id] = found;
+            }
+          }
+          _failed.remove(selected.id);
           return;
         } on PlayerInterruptedException {
           return; // A newer request took over.
@@ -566,6 +573,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
           streams.remove(selected.id);
         }
         if (request != _request) return;
+        if (DateTime.now().isAfter(until)) break;
       }
     } finally {
       if (request == _request) {
@@ -573,18 +581,12 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
         if (_loaded == request) _show();
       }
     }
-    if (_isLate(selected)) {
-      if (_locked && _wanted && _playBeside(1, unasked: unasked)) return;
-      await player.pause();
-      if (request != _request) return;
-      if (_wanted) video.value = selected;
-      _show();
-      return;
-    }
     _show();
-    final reason = problem is PlayerException
-        ? 'it is unavailable right now'
-        : problem;
+    final reason = switch (problem) {
+      TimeoutException() => 'its source takes too long to answer',
+      null || PlayerException() => 'it is unavailable right now',
+      final other => other,
+    };
     _errors.add('Could not play ${selected.title}: $reason');
     // Not for ever: the phone may be offline.
     if (unasked && _wanted && _skipped++ < 5) _playBeside(1, unasked: true);
@@ -599,6 +601,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     int index,
     Future<List<Track>> Function()? more,
     Duration? at,
+    DateTime until,
   ) async {
     final selected = tracks[index];
     // The chosen track must resolve; other unavailable ones just drop out.
@@ -608,13 +611,14 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
           _source(track, selected: true)
         else if (_queueable(track))
           _source(track).then<AudioSource?>((s) => s, onError: (_) => null),
-    ]);
+    ]).timeout(until.difference(DateTime.now()));
     if (request != _request) return;
     _more = more;
     final length = await _load(
       sources.nonNulls.toList(),
       sources.take(tracks.take(index).where(_queueable).length).nonNulls.length,
       at,
+      until,
     );
     if (request != _request) return;
     if (_isWrong(selected, length)) {
@@ -642,7 +646,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       starting.addListener(done);
       await started.future;
     }
-    if (isRestored || video.value != null) {
+    if (isRestored) {
       final (tracks: queue, :index, :more) = _picked!;
       _picked = (
         tracks: [...queue]..insertAll(next ? index + 1 : queue.length, tracks),
@@ -744,7 +748,12 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// The media_kit bridge never completes a load that fails, so watch for the
   /// error as well.
-  Future<Duration?> _load(List<AudioSource> sources, int index, Duration? at) {
+  Future<Duration?> _load(
+    List<AudioSource> sources,
+    int index,
+    Duration? at,
+    DateTime until,
+  ) {
     final failed = Completer<Duration?>();
     final errors = player.errorStream.listen((e) {
       if (!failed.isCompleted) failed.completeError(e);
@@ -752,7 +761,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     return Future.any([
       player.setAudioSources(sources, initialIndex: index, initialPosition: at),
       failed.future,
-    ]).timeout(const Duration(seconds: 20)).whenComplete(errors.cancel);
+    ]).timeout(until.difference(DateTime.now())).whenComplete(errors.cancel);
   }
 
   /// The rest of an online queue resolves only when its turn comes: stream links
@@ -946,7 +955,6 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     if (_resumeAt case final at?) {
       return playTracks(_picked!.tracks, index: 0, from: from, at: at);
     }
-    if (video.value != null) return playYouTube();
     // Until then the player still holds the song before it.
     if (!_starting) await player.play();
   }
@@ -954,7 +962,6 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> pause() {
     _wanted = false;
-    if (video.value != null) pauseYouTube();
     return player.pause();
   }
 
@@ -964,7 +971,6 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<void> skipToNext() async {
     if (!_outsideQueue) return player.seekToNext();
     if (_playBeside(1)) return;
-    video.value = null;
     await pause();
   }
 
@@ -982,7 +988,6 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> stop() async {
     _dropPending();
-    video.value = null;
     await player.stop();
     await super.stop();
   }
@@ -1010,6 +1015,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void _broadcast() {
+    // From the tap on, the lock screen is about the picked song too.
+    final playing = _starting ? _wanted : player.playing;
     // The length and the official cover may only be known later.
     final item = mediaItem.value;
     if (track case final song? when song.id == item?.id) {
@@ -1022,7 +1029,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       PlaybackState(
         controls: [
           MediaControl.skipToPrevious,
-          player.playing ? MediaControl.pause : MediaControl.play,
+          playing ? MediaControl.pause : MediaControl.play,
           MediaControl.skipToNext,
           // An iPhone shows these in place of the buttons for the previous and
           // the next song.
@@ -1033,6 +1040,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
         ],
         systemActions: const {MediaAction.seek},
         processingState: switch (player.processingState) {
+          _ when _starting => AudioProcessingState.loading,
           // As after an error. "Idle" would empty the lock screen for good, even
           // though the song starts over.
           ProcessingState.idle when _loadedTrack != null =>
@@ -1043,7 +1051,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
           ProcessingState.ready => AudioProcessingState.ready,
           ProcessingState.completed => AudioProcessingState.completed,
         },
-        playing: player.playing,
+        playing: playing,
         updatePosition: position,
         bufferedPosition: player.bufferedPosition,
         speed: player.speed,

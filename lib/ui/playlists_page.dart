@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
@@ -147,9 +146,7 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
                         if (open.missingCount > 0)
                           'Songs not found yet: ${open.missingCount}',
                         if (youTube > 0)
-                          kIsWeb
-                              ? 'Only on YouTube: $youTube'
-                              : 'Only on YouTube, may not play: $youTube',
+                          'Only on YouTube, may not play: $youTube',
                       ].join('\n'),
                     ),
                     subtitle: progress != null

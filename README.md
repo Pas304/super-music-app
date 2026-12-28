@@ -44,11 +44,9 @@ To check that songs really resolve to their full length, ask the real services:
 Songs you play or download are kept for offline use, up to the limit in Settings (2 GB at first).
 Past it, the least recently played are removed.
 
-**YouTube's own player.** If the volunteer servers refuse and no other source has the song, the Windows app and the web
-version show the video in YouTube's own player, which may show ads. The Windows app uses Edge's WebView2 for it, which
-Windows comes with. YouTube does not allow playing in the background, so the video pauses while the window is minimized,
-and a queue that reaches such a song then goes on to the next one. The volume slider and the equalizer do not reach the
-video; it has its own volume button.
+**Starting a song.** YouTube's volunteer servers and the other sources are asked at the same time, and the first one that
+has the song plays. A server gets 2.5 seconds to answer. If nothing plays within 7.5 seconds, the app says so, and a
+queue goes on to the next song. As few servers give sound, YouTube songs can stop playing for a while.
 
 **Leaving YouTube.** If you switch YouTube Music off, songs saved from it are moved to SoundCloud or Audius when the app
 starts, if one of them has the same recording at the album's length. The rest keep playing from YouTube; Settings has
@@ -183,12 +181,10 @@ A browser allows less than the apps do:
 
 - SoundCloud and Audius songs play. SoundCloud, YouTube Music, Apple Music's pages and Deezer refuse requests from other websites,
   so they go through `api/proxy.js`, which Vercel runs. Anyone who knows the address can use it, and what it passes on counts towards your Vercel limits.
-- Songs from YouTube play through the public Piped and Invidious servers, which often refuse. The app asks them for the
-  next song while the current one plays. Your own server can be set in Settings; it needs HTTPS and has to allow other
-  websites. Without an answer, the app looks for the song on SoundCloud and Audius and keeps what it finds;
-  **Retry Missing Tracks** in the playlist does that for all of them. If all of that fails, the video opens in YouTube's
-  own player and the playlist goes on after it. It has to stay visible and may show ads. On a locked phone, where videos
-  do not play, the song is skipped.
+- Songs from YouTube play through the public Piped and Invidious servers, which often refuse. The app looks the next song
+  up while the current one plays. Your own server can be set in Settings; it needs HTTPS and has to allow other websites.
+  Without an answer, a version from SoundCloud or Audius plays; **Retry Missing Tracks** in the playlist looks for all
+  of them and keeps what it finds.
 - There are no own files, offline songs or equalizer.
 - The first 15 songs of an open list are looked up ahead, so that a tap does not wait for a search. What was found is
   kept in the browser. The next song loads while the current one plays, in a second player, because an iPhone in the

@@ -2,7 +2,7 @@
 // one has ended on the lock screen, so what the app takes for one <audio> is two:
 // the next song loads in the second one while the first still plays.
 const audios = new Set();
-/** Only one of them, or a YouTube video, may sound at a time. */
+/** Only one of them may sound at a time. */
 const silence = (...except) => audios.forEach((a) => except.includes(a) || a.pause());
 const create = document.createElement;
 
@@ -33,10 +33,7 @@ class Decks extends EventTarget {
     // An iPhone only lets a player start by itself, as for the next song on the
     // lock screen, once a touch has reached it. Loading it empty is enough.
     addEventListener('touchend', () => deck.src || deck.load(), { once: true });
-    deck.addEventListener('play', () => {
-      silence(this.#on, this.#standby);
-      stopYouTube();
-    });
+    deck.addEventListener('play', () => silence(this.#on, this.#standby));
     deck.addEventListener('playing', () => {
       if (deck !== this.#on) return;
       this.#standby.pause(); // It may still play its last moment.

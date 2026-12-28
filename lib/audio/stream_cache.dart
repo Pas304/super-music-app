@@ -4,9 +4,9 @@ import 'dart:convert';
 import '../core/database.dart';
 import '../core/models.dart';
 
-/// What it takes to play a song: [track], which may be another upload of it, or
-/// null if only YouTube's own player has it; and its address if one is needed.
-typedef FoundStream = ({Track? track, Uri? uri, DateTime until});
+/// What it takes to play a song: [track], which may be another upload of it, and
+/// its address.
+typedef FoundStream = ({Track track, Uri uri, DateTime until});
 
 /// Remembers how songs were found, over restarts too.
 class StreamCache {
@@ -24,11 +24,13 @@ class StreamCache {
     if (saved == null) return;
     for (final MapEntry(:key, :value) in (jsonDecode(saved) as Map).entries) {
       final {'track': track, 'uri': uri, 'until': until} = value as Map;
+      // Older versions noted here that only YouTube has a song.
+      if (track == null || uri == null) continue;
       _known.putIfAbsent(
         key as String,
         () => (
-          track: track == null ? null : Track.fromRow((track as Map).cast()),
-          uri: uri == null ? null : Uri.parse(uri as String),
+          track: Track.fromRow((track as Map).cast()),
+          uri: Uri.parse(uri as String),
           until: DateTime.fromMillisecondsSinceEpoch(until as int),
         ),
       );
@@ -72,8 +74,8 @@ class StreamCache {
           jsonEncode({
             for (final MapEntry(key: id, value: found) in _known.entries)
               id: {
-                'track': found.track?.toRow(),
-                'uri': found.uri?.toString(),
+                'track': found.track.toRow(),
+                'uri': found.uri.toString(),
                 'until': found.until.millisecondsSinceEpoch,
               },
           }),

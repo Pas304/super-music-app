@@ -470,6 +470,8 @@ void main() {
       await tap('Heard');
       expect(find.text('None of your sources has this song'), findsOneWidget);
       expect(tester.takeException(), isNull);
+      // The picked song never loads here, so its time limit has to pass.
+      await tester.pump(const Duration(seconds: 8));
       // The next layout would otherwise share this in-memory database.
       await tester.runAsync(controller.db.close);
     });

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -222,6 +223,28 @@ void main() {
     expect('${await provider.resolve(track)}', 'https://good.example/high');
     expect(asked, ['good.example']); // The one that worked is reused.
     expect(() => provider.config = 'not a url', throwsFormatException);
+  });
+
+  test('YouTube does not wait for a server that hangs', () async {
+    final provider = InvidiousPipedProvider(
+      client: MockClient(
+        (request) => request.url.host == 'yt.chocolatemoo53.com'
+            ? Future.value(
+                json({
+                  'adaptiveFormats': [
+                    {'type': 'audio/mp4', 'bitrate': '1', 'url': 'https://a/b'},
+                  ],
+                }),
+              )
+            : Completer<http.Response>().future,
+      ),
+    );
+    const track = Track(id: 'y', providerId: 'y', title: 't', uri: 'v');
+    final address = provider.resolve(track);
+    expect(
+      '${await address.timeout(const Duration(seconds: 1))}',
+      'https://a/b',
+    );
   });
 
   test('YouTube says so when no server gives audio', () async {

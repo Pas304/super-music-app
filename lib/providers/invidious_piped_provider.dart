@@ -28,20 +28,14 @@ class InvidiousPipedProvider
   final http.Client _client;
 
   static final _public = <_Instance>[
-    for (final host in [
-      'api.piped.private.coffee',
-      'pipedapi.ducks.party',
-      'pipedapi.kavin.rocks',
-      'pipedapi.leptons.xyz',
-      'pipedapi.reallyaweso.me',
-    ])
+    for (final host in ['api.piped.private.coffee', 'pipedapi.ducks.party'])
       (base: Uri.https(host), piped: true),
-    (base: Uri.https('invidious.f5.si'), piped: false),
+    (base: Uri.https('yt.chocolatemoo53.com'), piped: false),
   ];
 
   /// Searching and streaming are separate: some servers only offer the former.
   _Instance? _searcher, _streamer;
-  Future<List<_Instance>>? _listed;
+  List<_Instance>? _listed;
   DateTime? _streamsFailedAt;
 
   @override
@@ -78,7 +72,7 @@ class InvidiousPipedProvider
   Future<List<Track>> search(String query) async {
     final tracks = await _official(query)
         .catchError((_) => _searchServers(query));
-    if (!hasYouTubePlayer && tracks.isNotEmpty) _requireStreams(tracks.first);
+    if (!looksUpLate && tracks.isNotEmpty) _requireStreams(tracks.first);
     return tracks;
   }
 
@@ -200,13 +194,13 @@ class InvidiousPipedProvider
 
   @override
   Future<Uri> resolve(Track track) async {
-    if (hasYouTubePlayer && _streamer == null && _failedLately) {
-      throw const ProviderException('no public server is answering right now');
-    }
     try {
-      return await _resolve(track)
-      // YouTube's own player starts sooner than that.
-      .timeout(Duration(seconds: hasYouTubePlayer ? 7 : 30));
+      try {
+        return await _resolve(track);
+      } on TimeoutException {
+        // By now the server may have it at hand.
+        return await _resolve(track);
+      }
     } catch (_) {
       // One missing song says nothing about a server that gave others.
       if (_streamer == null) _streamsFailedAt = DateTime.now();
@@ -235,6 +229,7 @@ class InvidiousPipedProvider
         server.piped ? 'streams/${track.uri}' : 'api/v1/videos/${track.uri}',
         // Direct links only work from the server's own address.
         server.piped ? const {} : const {'local': 'true'},
+        const Duration(milliseconds: 2500),
       ) as Map;
       final seconds = json[server.piped ? 'duration' : 'lengthSeconds'];
       if (seconds is num &&
@@ -354,15 +349,15 @@ class InvidiousPipedProvider
       if (known != null) [known],
       if (_config.isNotEmpty)
         [(base: own!, piped: true), (base: own, piped: false)],
-      [
-        ..._public,
-        ...await (_listed ??= abortable<Future<List<_Instance>>>(
-          null,
-          _fetchList,
-        )),
-      ],
+      _public,
+      const <_Instance>[], // Stands for the list, which only then is fetched.
     ];
-    for (final group in groups) {
+    var slow = false;
+    for (var group in groups) {
+      if (group.isEmpty) {
+        group = _listed ??= await abortable(null, _fetchList) ?? const [];
+        if (group.isEmpty) continue;
+      }
       final winner = Completer<(_Instance, T)?>();
       var pending = group.length;
       for (final server in group) {
@@ -372,7 +367,8 @@ class InvidiousPipedProvider
             (value) {
               if (!winner.isCompleted) winner.complete((server, value));
             },
-            onError: (_) {
+            onError: (error) {
+              slow |= error is TimeoutException;
               if (--pending == 0) winner.complete(null);
             },
           ),
@@ -380,11 +376,12 @@ class InvidiousPipedProvider
       }
       if (await winner.future case final result?) return result;
     }
+    if (slow) throw TimeoutException('The servers take too long to answer');
     throw const ProviderException('no public server is answering right now');
   }
 
   /// Adds servers from the official list whose operators offer their API.
-  Future<List<_Instance>> _fetchList() async {
+  Future<List<_Instance>?> _fetchList() async {
     try {
       final list = await getJson(
         _client,
@@ -400,7 +397,7 @@ class InvidiousPipedProvider
             (base: Uri.parse(uri), piped: false),
       ];
     } catch (_) {
-      return const [];
+      return null;
     }
   }
 
@@ -408,12 +405,14 @@ class InvidiousPipedProvider
     _Instance server,
     String path, [
     Map<String, String> query = const {},
+    Duration timeout = const Duration(seconds: 6),
   ]) => getJson(
     _client,
     server.base.replace(
       path: '${server.base.path.replaceFirst(RegExp(r'/$'), '')}/$path',
       queryParameters: query.isEmpty ? null : query,
     ),
+    timeout: timeout,
   );
 }
 

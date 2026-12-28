@@ -30,7 +30,6 @@ dependencies:
   sqflite: ^2.4.8
   sqflite_common_ffi: ^2.4.8
   sqflite_common_ffi_web: ^1.3.2
-  webview_windows: ^0.4.0
   yaml: ^3.1.4
 
 dev_dependencies:
@@ -41,11 +40,6 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    # For YouTube's player in the Windows app.
-    - path: web/player.html
-      platforms: [windows]
-    - path: web/youtube.js
-      platforms: [windows]
     - path: web/silence.wav
       platforms: [windows]
     - themes/

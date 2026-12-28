@@ -45,7 +45,6 @@ function open() {
     EventTarget,
     Event,
     addEventListener: (_, listener) => touched.push(listener),
-    stopYouTube() {},
     document: { createElement: () => (made.push(new Audio()), made.at(-1)) },
   });
   vm.runInContext(fs.readFileSync(new URL('../web/decks.js', import.meta.url), 'utf8'), context);

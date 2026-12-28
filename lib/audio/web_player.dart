@@ -95,6 +95,9 @@ external _Decks _currentDecks();
 @JS()
 external bool playsHls();
 
+/// A file of the `web` folder.
+Uri webFile(String name) => Uri.base.resolve(name);
+
 void fixWebPlayer() => JustAudioPlatform.instance = _WebPlugin();
 
 /// In `web/session.js`, like the others.

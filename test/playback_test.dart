@@ -6,7 +6,6 @@ import 'package:audio_service/audio_service.dart'
     show AudioProcessingState, MediaAction;
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -462,12 +461,12 @@ void main() {
     expect(browser.starting.value, isTrue);
     expect(browser.isLoaded, isFalse);
 
-    // No server and no other source: YouTube's own player.
+    // No server and no other source.
+    final error = browser.errors.first;
     youTube.lookups['b']!.completeError('down');
     await settle();
-    expect(browser.video.value?.title, 'b');
-    expect(browser.track?.title, 'b');
-    expect(browser.duration, const Duration(minutes: 3));
+    expect(await error, contains('Could not play b'));
+    expect(browser.starting.value, isFalse);
     expect(browser.player.playing, isFalse);
 
     // A song picked while the silence is loaded is not taken for a clip.
@@ -477,19 +476,13 @@ void main() {
     await settle();
     await browser.playTracks([late('b'), late('c')], index: 1);
     await settle();
-    expect(browser.video.value, isNull);
     expect(browser.isLoaded, isTrue);
     expect(browser.track?.title, 'c');
   });
 
-  test("Windows: YouTube's own player takes over in a queue, except while "
-      'minimized', () async {
+  test('Windows: a queue goes on after a song that no source has', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    final binding = TestWidgetsFlutterBinding.instance;
-    addTearDown(() {
-      debugDefaultTargetPlatformOverride = null;
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    });
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final youTube = SlowProvider('invidious_piped');
     final app = PlayerHandler(
       ProviderRegistry()
@@ -505,36 +498,88 @@ void main() {
     for (final name in ['a', 'c']) {
       provider.lookups[name] = Completer()..complete();
     }
-    final queue = [song('a'), song('b', source: 'invidious_piped'), song('c')];
-    Future<void> reachB() async {
-      youTube.lookups.remove('b');
-      await app.playTracks(queue, index: 0);
-      await settle();
-      expect(app.track?.title, 'a');
-      // While the song before it plays; the second time it is known.
-      youTube.lookups['b']?.completeError('down');
-      await settle();
-      await app.player.seek(Duration.zero, index: 1);
-      await settle();
-    }
-
-    await reachB();
-    expect(app.video.value?.title, 'b');
-    expect(app.player.playing, isFalse);
-    app.videoEnded();
+    await app.playTracks([
+      song('a'),
+      song('b', source: 'invidious_piped'),
+      song('c'),
+    ], index: 0);
     await settle();
-    expect(app.video.value, isNull);
+    youTube.lookups['b']!.completeError('down');
+    await settle();
+    await app.player.seek(Duration.zero, index: 1);
+    await settle();
     expect(app.track?.title, 'c');
+    expect(app.player.playing, isTrue);
+  });
 
-    for (final state in [
-      AppLifecycleState.inactive,
-      AppLifecycleState.hidden,
-    ]) {
-      binding.handleAppLifecycleStateChanged(state);
-    }
-    await reachB();
-    expect(app.video.value, isNull);
-    expect(app.track?.title, 'c');
+  group("YouTube's servers and the other sources race", () {
+    late SlowProvider youTube;
+    late PlayerHandler player;
+    final wanted = song('wanted', source: 'invidious_piped');
+    setUp(() async {
+      youTube = SlowProvider('invidious_piped');
+      player = await inBrowser(youTube);
+      provider.lookups['other'] = Completer()..complete();
+    });
+
+    test('and the first one plays', () async {
+      player.findElsewhere = (_) async => song('other');
+      await player.playTracks([wanted]);
+      expect(player.track?.title, 'other');
+      expect(player.player.playing, isTrue);
+
+      // The late answer is there for the next time.
+      youTube.lookups['wanted']!.complete();
+      await settle();
+      await player.playTracks([wanted]);
+      expect(player.track?.title, 'wanted');
+    });
+
+    test('without waiting for one that never answers', () async {
+      player.findElsewhere = (_) => Completer<Track?>().future;
+      youTube.lookups['wanted'] = Completer()..complete();
+      await player.playTracks([wanted]);
+      expect(player.track?.title, 'wanted');
+      expect(player.player.playing, isTrue);
+    });
+
+    test('and the other one steps in if the first one does not load', () async {
+      player.findElsewhere = (_) async => song('other');
+      final clip = song('clip', source: 'invidious_piped');
+      youTube.lookups['clip'] = Completer()..complete();
+      await player.playTracks([clip]);
+      expect(player.track?.title, 'other');
+      expect(player.player.playing, isTrue);
+    });
+
+    test('and the lock screen shows the song from the tap on', () async {
+      player.findElsewhere = (_) => Completer<Track?>().future;
+      unawaited(player.playTracks([wanted]));
+      await settle();
+      expect(player.mediaItem.value?.title, 'wanted');
+      final state = player.playbackState.value;
+      expect(state.playing, isTrue);
+      expect(state.processingState, AudioProcessingState.loading);
+      expect(state.updatePosition, Duration.zero);
+      await player.pause();
+      expect(player.playbackState.value.playing, isFalse);
+      youTube.lookups['wanted']!.complete();
+      await settle();
+      expect(
+        player.playbackState.value.processingState,
+        AudioProcessingState.ready,
+      );
+    });
+
+    test('and a tap does not hang if none answers', () async {
+      player.findElsewhere = (_) => Completer<Track?>().future;
+      final error = player.errors.first;
+      final watch = Stopwatch()..start();
+      await player.playTracks([wanted]);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 8)));
+      expect(player.starting.value, isFalse);
+      expect(await error, contains('Could not play wanted'));
+    });
   });
 
   group('songs prepared ahead', () {
@@ -615,7 +660,7 @@ void main() {
       expect(loaded(), hasLength(loads));
     });
 
-    test('a song that only YouTube has shows its video at once', () async {
+    test('a song that no source has is not looked up all the time', () async {
       final youTube = SlowProvider('invidious_piped');
       final player = await inBrowser(youTube);
       var searches = 0;
@@ -629,10 +674,14 @@ void main() {
       youTube.lookups['rare']!.completeError(const ProviderException('no'));
       await settle();
       expect(searches, 1);
-      youTube.lookups.remove('rare'); // Another look-up would never end.
-      await player.playTracks([rare]);
-      expect(player.video.value?.title, 'rare');
+      player.prepareSongs([rare]);
+      await settle();
       expect(searches, 1);
+      // A tap still tries.
+      youTube.lookups['rare'] = Completer()..complete();
+      await player.playTracks([rare]);
+      expect(player.track?.title, 'rare');
+      expect(player.player.playing, isTrue);
     });
 
     test('a replacement found ahead is what plays', () async {

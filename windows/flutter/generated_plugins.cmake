@@ -5,7 +5,6 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   media_kit_libs_windows_audio
   record_windows
-  webview_windows
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST
