@@ -8,6 +8,7 @@ import vm from 'node:vm';
 class Audio extends EventTarget {
   src = '';
   paused = true;
+  muted = false;
   ended = false;
   readyState = 0;
   currentTime = 0;
@@ -154,6 +155,39 @@ test('the lock screen follows the sound, not only the app', async () => {
   Object.assign(b, { paused: true, ended: true });
   b.fire('ended');
   assert.equal(session.playbackState, 'paused');
+});
+
+test('an iPhone shows the player that sounds, not the one that waits', async () => {
+  const { decks, a, b, start } = open();
+  // As WebKit picks it: with a song, not muted, the last one touched first.
+  const shown = () => [b, a].find((x) => x.src && !x.muted);
+  await start('one');
+  decks.arm('two', null, null);
+  b.loaded();
+  assert.equal(b.src, 'two');
+  assert.equal(shown(), a);
+
+  // On to the next song, then to the one after, with no touch in between.
+  a.at(99.9);
+  assert.equal(a.muted, false, 'still plays its last moment');
+  assert.equal(b.muted, false);
+  b.sounds();
+  assert.equal(shown(), b);
+  decks.arm('three', null, null);
+  a.loaded();
+  assert.equal(a.src, 'three');
+  assert.equal(shown(), b);
+  b.at(99.9);
+  a.sounds();
+  assert.equal(shown(), a);
+
+  // A skip while paused.
+  decks.arm('four', null, null);
+  b.loaded();
+  decks.pause();
+  assert.equal(shown(), a);
+  decks.take('four');
+  assert.equal(shown(), b);
 });
 
 test('while the next song is looked up, the app has the word', async () => {

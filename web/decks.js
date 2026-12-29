@@ -2,8 +2,17 @@
 // one has ended on the lock screen, so what the app takes for one <audio> is two:
 // the next song loads in the second one while the first still plays.
 const audios = new Set();
+/**
+ * Stops a player and takes it off the lock screen. An iPhone shows the state of
+ * just one <audio>: of those with a song and not muted, the one touched last,
+ * even if that one only waits for its turn and another one sounds.
+ */
+function rest(audio) {
+  audio.pause();
+  audio.muted = true;
+}
 /** Only one of them may sound at a time. */
-const silence = (...except) => audios.forEach((a) => except.includes(a) || a.pause());
+const silence = (...except) => audios.forEach((a) => except.includes(a) || rest(a));
 const create = document.createElement;
 
 const FORWARDED = [
@@ -84,7 +93,7 @@ class Decks extends EventTarget {
     deck.addEventListener('play', () => silence(this.#on, this.#standby));
     deck.addEventListener('playing', () => {
       if (deck !== this.#on) return;
-      this.#standby.pause(); // It may still play its last moment.
+      rest(this.#standby); // It may still play its last moment.
       this.#prepare();
     });
     for (const type of FORWARDED) {
@@ -131,6 +140,7 @@ class Decks extends EventTarget {
     this.#next = null;
     this.#on.playbackRate = this.#rate;
     this.#on.volume = this.#standby.volume;
+    this.#on.muted = false;
   }
 
   /** Loads the next song once this one plays, so as not to slow its start. */
@@ -154,7 +164,7 @@ class Decks extends EventTarget {
   /** Goes on with `url` if it is loaded already. */
   take(url, state = 1) {
     if (this.#next?.url !== url || !this.#ready(state)) return false;
-    this.#on.pause();
+    rest(this.#on);
     this.#swap();
     return true;
   }
@@ -181,6 +191,7 @@ class Decks extends EventTarget {
 
   play() {
     this.#stopped = false;
+    this.#on.muted = false;
     return this.#on.play();
   }
   pause() {
