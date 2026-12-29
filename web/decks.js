@@ -17,6 +17,53 @@ function playsHls() {
   return navigator.vendor.startsWith('Apple');
 }
 
+/** What is played while a song's address is looked up. */
+const isSilence = (url) => url.endsWith('/silence.wav');
+
+/**
+ * The lock screen follows the player that sounds. The app writes to it as well,
+ * but only when something changes there, and it does not notice everything.
+ */
+const session = globalThis.navigator?.mediaSession;
+const card = { said: 'none', at: 0 };
+const tellState = session && Object.getOwnPropertyDescriptor(Object.getPrototypeOf(session), 'playbackState');
+const tellPosition = session?.setPositionState?.bind(session);
+
+function showState() {
+  if (!session) return;
+  const state = decks?.sounding ? 'playing' : decks?.ended && card.said !== 'none' ? 'paused' : card.said;
+  if (tellState.get.call(session) !== state) tellState.set.call(session, state);
+}
+
+/** Returns false if the player has no position to show. */
+function showPosition() {
+  const { end: duration, currentTime, playbackRate } = decks ?? {};
+  if (!tellPosition || isSilence(decks?.src ?? '') || !(duration > 0 && duration < Infinity)) return false;
+  card.at = Date.now();
+  tellPosition({ duration, playbackRate: playbackRate || 1, position: Math.min(Math.max(currentTime, 0), duration) });
+  return true;
+}
+
+if (session) {
+  Object.defineProperty(session, 'playbackState', {
+    configurable: true,
+    get: () => tellState.get.call(session),
+    set(state) {
+      card.said = state;
+      showState();
+    },
+  });
+  // Before a song sounds, only the app knows about it.
+  session.setPositionState = (state) => {
+    if (decks?.sounding && showPosition()) return;
+    if (!state || state.position <= state.duration) tellPosition?.(state);
+  };
+  document.addEventListener('visibilitychange', () => {
+    showState();
+    if (decks?.sounding) showPosition();
+  });
+}
+
 /** Has the parts of an <audio> element that just_audio_web uses. */
 class Decks extends EventTarget {
   #on = this.#deck();
@@ -26,6 +73,7 @@ class Decks extends EventTarget {
   #next = null; // { url, end, loaded }
   #taken = false;
   #rate = 1;
+  #stopped = false; // By the app, not by the phone.
 
   #deck() {
     const deck = create.call(document, 'audio');
@@ -42,7 +90,19 @@ class Decks extends EventTarget {
     for (const type of FORWARDED) {
       deck.addEventListener(type, () => deck === this.#on && this.#tell(type));
     }
+    // After the above, which may have gone on to the next song.
+    for (const type of ['play', 'playing', 'timeupdate', 'pause', 'ended', 'loadedmetadata', 'seeked']) {
+      deck.addEventListener(type, () => deck === this.#on && this === decks && this.#show(type));
+    }
     return deck;
+  }
+
+  #show(type) {
+    // Such as for a call. At its end a song pauses too, but the next one may follow.
+    if (type === 'pause' && !this.#stopped && !this.ended) card.said = 'paused';
+    if (type !== 'pause' || !this.ended) showState();
+    if (type === 'timeupdate' && Date.now() - card.at < 1000) return;
+    if (this.sounding || type === 'seeked') showPosition();
   }
 
   #tell(type) {
@@ -120,11 +180,23 @@ class Decks extends EventTarget {
   }
 
   play() {
+    this.#stopped = false;
     return this.#on.play();
   }
   pause() {
+    this.#stopped = true;
     this.#on.pause();
     this.#standby.pause();
+  }
+  get sounding() {
+    return !this.#on.paused && !this.#on.ended;
+  }
+  get ended() {
+    return this.#on.ended;
+  }
+  /** Where the song ends, which may be before its file does. */
+  get end() {
+    return Math.min(this.#end ?? Infinity, this.#on.duration);
   }
   get paused() {
     return this.#on.paused;

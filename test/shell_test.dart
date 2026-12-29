@@ -246,7 +246,16 @@ void main() {
         await tap('Done');
         expect(find.text('Tracks: 1 (not found: 1)'), findsOneWidget);
         await tap('A playlist with quite a long name to fit');
-        await tap('Find them');
+        // Nothing but the songs: the search by hand is in the menu.
+        expect(find.textContaining('Retry Missing Tracks'), findsNothing);
+        expect(find.textContaining('Only on YouTube'), findsNothing);
+        expect(find.textContaining('not found'), findsNothing);
+        await tester.tap(
+          find.byTooltip('More for A playlist with quite a long name to fit'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tap('Find missing songs (1)');
         await tap('Find');
         await tap('Found Nobody Nowhere');
         expect(find.text('Every song has a match.'), findsOneWidget);

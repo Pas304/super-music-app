@@ -240,15 +240,12 @@ class AppController extends ChangeNotifier {
 
   /// Looks again for the songs of a playlist that no source had. Returns how
   /// many turned up.
-  Future<int> retryMissing(
-    int playlistId, {
-    required void Function(int done, int total) onProgress,
-  }) async {
+  Future<int> retryMissing(int playlistId) async {
     final missing = await db.missingSongs(playlistId);
     final found = await matchSongs(
       providers,
       missing.values.toList(),
-      onProgress: (done, _) => onProgress(done, missing.length),
+      onProgress: (_, _) {},
       cancelled: () => false,
     );
     final present = {

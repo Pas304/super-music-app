@@ -8,6 +8,7 @@ import vm from 'node:vm';
 class Audio extends EventTarget {
   src = '';
   paused = true;
+  ended = false;
   readyState = 0;
   currentTime = 0;
   duration = NaN;
@@ -28,6 +29,7 @@ class Audio extends EventTarget {
   async play() {
     if (!this.paused) return;
     this.paused = false;
+    this.ended = false;
     this.fire('play');
   }
   sounds = () => this.fire('playing');
@@ -38,14 +40,36 @@ class Audio extends EventTarget {
   }
 }
 
+/** As much of the browser's MediaSession as is used; as strict as Safari. */
+class Session {
+  #state = 'none';
+  positions = [];
+  get playbackState() {
+    return this.#state;
+  }
+  set playbackState(state) {
+    this.#state = state;
+  }
+  setPositionState(state) {
+    if (!(state.duration > 0) || state.position < 0 || state.position > state.duration) throw new RangeError();
+    this.positions.push({ ...state });
+  }
+}
+
 function open() {
   const made = [];
   const touched = [];
+  const session = new Session();
+  const page = new EventTarget();
+  page.createElement = () => (made.push(new Audio()), made.at(-1));
+  const clock = { now: 0 };
   const context = vm.createContext({
     EventTarget,
     Event,
     addEventListener: (_, listener) => touched.push(listener),
-    document: { createElement: () => (made.push(new Audio()), made.at(-1)) },
+    navigator: { mediaSession: session, vendor: '' },
+    Date: { now: () => (clock.now += 300) },
+    document: page,
   });
   vm.runInContext(fs.readFileSync(new URL('../web/decks.js', import.meta.url), 'utf8'), context);
   // The first tap reaches both before the app asks for them.
@@ -66,8 +90,89 @@ function open() {
     await decks.play();
     made.find((a) => a.src === url && !a.paused)?.sounds();
   };
-  return { decks, a: made[0], b: made[1], heard, start };
+  return { decks, a: made[0], b: made[1], heard, start, session, page };
 }
+
+test('the lock screen follows the sound, not only the app', async () => {
+  const { decks, a, b, session, page, start } = open();
+  session.playbackState = 'playing'; // The app does so at the tap.
+  await start('one');
+  // It is wrong now, or the page is hidden: the sound decides.
+  for (const wrong of ['paused', 'none']) {
+    session.playbackState = wrong;
+    assert.equal(session.playbackState, 'playing');
+  }
+  page.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(session.playbackState, 'playing');
+
+  session.positions.length = 0;
+  for (let i = 0; i < 40; i++) {
+    a.at(i / 4);
+    assert.equal(session.playbackState, 'playing');
+  }
+  const at = session.positions.map((p) => p.position);
+  assert.ok(at.length >= 8 && at.length < 20, 'about once a second');
+  assert.deepEqual(at, at.toSorted((x, y) => x - y));
+  assert.ok(session.positions.every((p) => p.duration === 100 && p.playbackRate === 1));
+
+  // Past the end, or without a known length, nothing throws.
+  decks.arm(null, null, 50);
+  a.at(70);
+  page.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(session.positions.at(-1), { duration: 50, playbackRate: 1, position: 50 });
+  const { length } = session.positions;
+  decks.arm(null, null, null);
+  for (a.duration of [NaN, 0, Infinity]) page.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(session.positions.length, length);
+  a.duration = 100;
+
+  // The next song goes on without a break.
+  decks.arm('two', null, null);
+  b.loaded(60);
+  Object.assign(a, { paused: true, ended: true });
+  a.fire('pause');
+  assert.equal(session.playbackState, 'playing');
+  a.fire('ended');
+  b.sounds();
+  assert.equal(session.playbackState, 'playing');
+  assert.equal(session.positions.at(-1).duration, 60);
+
+  // The phone takes a call, then the listener goes on and pauses.
+  b.pause();
+  b.fire('pause');
+  assert.equal(session.playbackState, 'paused');
+  await decks.play();
+  assert.equal(session.playbackState, 'playing');
+  session.playbackState = 'paused';
+  decks.pause();
+  b.fire('pause');
+  assert.equal(session.playbackState, 'paused');
+
+  // Nothing comes next.
+  await decks.play();
+  session.playbackState = 'playing';
+  Object.assign(b, { paused: true, ended: true });
+  b.fire('ended');
+  assert.equal(session.playbackState, 'paused');
+});
+
+test('while the next song is looked up, the app has the word', async () => {
+  const { decks, a, session, start } = open();
+  await start('one');
+  session.playbackState = 'playing';
+  decks.pause();
+  a.fire('pause');
+  assert.equal(session.playbackState, 'playing', 'a new song was picked');
+  session.setPositionState({ duration: 200, playbackRate: 1, position: 0 });
+  assert.equal(session.positions.at(-1).duration, 200);
+
+  await start('https://app/silence.wav');
+  session.positions.length = 0;
+  a.at(3);
+  assert.deepEqual(session.positions, []);
+  session.setPositionState({ duration: 180, playbackRate: 1, position: 0 });
+  assert.equal(session.positions.at(-1).duration, 180);
+});
 
 test('the next song loads while this one plays, and starts within its end', async () => {
   const { decks, a, b, heard, start } = open();

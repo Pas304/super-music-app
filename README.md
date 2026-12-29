@@ -107,8 +107,8 @@ visitors without an account, so it can stop working when Spotify changes that; a
 asks the web version's server too (`webServer` in `lib/providers/music_provider.dart`). `node test/live_spotify.mjs`
 checks it against Spotify itself.
 
-Songs that no source has stay with the playlist. Open it and choose **Retry Missing Tracks** to look for
-all of them again, or **Find them** to search for a match by hand.
+Songs that no source has stay with the playlist. The app looks for them again when you open it. **Find missing
+songs** in its menu lets you search for a match by hand.
 
 ## Cloud sync
 
@@ -183,8 +183,7 @@ A browser allows less than the apps do:
   so they go through `api/proxy.js`, which Vercel runs. Anyone who knows the address can use it, and what it passes on counts towards your Vercel limits.
 - Songs from YouTube play through the public Piped and Invidious servers, which often refuse. The app looks the next song
   up while the current one plays. Your own server can be set in Settings; it needs HTTPS and has to allow other websites.
-  Without an answer, a version from SoundCloud or Audius plays; **Retry Missing Tracks** in the playlist looks for all
-  of them and keeps what it finds.
+  Without an answer, a version from SoundCloud or Audius plays.
 - There are no own files, offline songs or equalizer.
 - The first 15 songs of an open list are looked up ahead, so that a tap does not wait for a search. What was found is
   kept in the browser. The next song loads while the current one plays, in a second player, because an iPhone in the

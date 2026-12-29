@@ -20,24 +20,14 @@ const _liked = Playlist(id: 0, name: 'Liked songs');
 class _PlaylistsPageState extends State<PlaylistsPage> {
   Playlist? _open;
 
-  /// How far looking for missing songs again is.
-  ({int done, int total})? _retry;
+  /// Playlists whose missing songs were looked for again since the start.
+  static final _retried = <int>{};
 
-  Future<void> _retryMissing(AppController app, Playlist playlist) async {
-    final messenger = ScaffoldMessenger.of(context);
-    setState(() => _retry = (done: 0, total: playlist.missingCount));
-    try {
-      var found = await app.retryMissing(
-        playlist.id,
-        onProgress: (done, total) {
-          if (mounted) setState(() => _retry = (done: done, total: total));
-        },
-      );
-      found += await app.leaveYouTube(again: true);
-      messenger.showSnackBar(SnackBar(content: Text('Songs found: $found')));
-    } finally {
-      if (mounted) setState(() => _retry = null);
+  void _show(AppController app, Playlist playlist) {
+    if (playlist.missingCount > 0 && _retried.add(playlist.id)) {
+      app.retryMissing(playlist.id).ignore();
     }
+    setState(() => _open = playlist);
   }
 
   Future<void> _reverify(AppController app) async {
@@ -103,11 +93,6 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
             : app.db.playlistTracks(open.id),
         builder: (context, snapshot) {
           final tracks = snapshot.data ?? const <Track>[];
-          final youTube = tracks
-              .where((t) => t.providerId == AppController.youTube)
-              .length;
-          // Looking for YouTube songs elsewhere comes after the missing ones.
-          final progress = app.migration ?? _retry;
           return CollectionView(
             key: ValueKey(open.id),
             title: open.name,
@@ -125,6 +110,11 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
                   onTap: () => _reverify(app),
                   child: const Text('Re-verify & Fix All Playlist Tracks'),
                 ),
+                if (open.missingCount > 0)
+                  PopupMenuItem(
+                    onTap: () => _findMissing(open),
+                    child: Text('Find missing songs (${open.missingCount})'),
+                  ),
               ],
             ),
             notice: app.checking != null
@@ -137,37 +127,7 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
                       '${app.checking!.done} of ${app.checking!.total}',
                     ),
                   )
-                : open.missingCount + youTube == 0
-                ? null
-                : ListTile(
-                    leading: const Icon(Icons.search_off),
-                    title: Text(
-                      [
-                        if (open.missingCount > 0)
-                          'Songs not found yet: ${open.missingCount}',
-                        if (youTube > 0)
-                          'Only on YouTube, may not play: $youTube',
-                      ].join('\n'),
-                    ),
-                    subtitle: progress != null
-                        ? Text(
-                            'Searching: ${progress.done} of ${progress.total}',
-                          )
-                        : Wrap(
-                            spacing: 8,
-                            children: [
-                              FilledButton.tonal(
-                                onPressed: () => _retryMissing(app, open),
-                                child: const Text('Retry Missing Tracks'),
-                              ),
-                              if (open.missingCount > 0)
-                                TextButton(
-                                  onPressed: () => _findMissing(open),
-                                  child: const Text('Find them'),
-                                ),
-                            ],
-                          ),
-                  ),
+                : null,
             removeLabel: open == _liked ? 'Unlike' : 'Remove from playlist',
             onRemove: (track) async {
               if (open == _liked) return app.toggleLike(track);
@@ -237,7 +197,7 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
                         : 'Tracks: ${playlist.trackCount} '
                               '(not found: ${playlist.missingCount})',
                   ),
-                  onTap: () => setState(() => _open = playlist),
+                  onTap: () => _show(app, playlist),
                   trailing: IconButton(
                     tooltip: 'Delete playlist',
                     icon: const Icon(Icons.delete_outline),
